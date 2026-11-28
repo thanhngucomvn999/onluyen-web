@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Onluyen Auto Solver</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js"></script>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="view-login" class="view-container active">
+        <div class="login-box">
+            <div class="logo">🚀 Onluyen Auto</div>
+            <h2>Chào mừng trở lại</h2>
+            <p>Đăng nhập để truy cập hệ thống tự động hóa.</p>
+            <div class="input-group">
+                <label>Tài khoản (SĐT/Email)</label>
+                <input type="text" id="username" placeholder="Nhập tài khoản...">
+            </div>
+            <div class="input-group">
+                <label>Mật khẩu</label>
+                <input type="password" id="password" placeholder="Nhập mật khẩu...">
+            </div>
+            <button onclick="handleLogin()" id="btn-login" class="btn-primary">Đăng nhập</button>
+            <p id="login-error" class="error-msg hidden"></p>
+        </div>
+    </div>
+
+    <div id="view-dashboard" class="view-container">
+        <header class="topbar">
+            <div class="logo">🚀 Onluyen Auto</div>
+            <div class="user-info">
+                <span id="display-user">User</span>
+                <button onclick="logout()" class="btn-text">Đăng xuất</button>
+            </div>
+        </header>
+        <main class="dashboard-content">
+            <h1>Bài tập của bạn</h1>
+            <div id="assignment-grid" class="grid-container"></div>
+        </main>
+    </div>
+
+    <div id="view-workspace" class="view-container">
+        <header class="topbar">
+            <div class="logo cursor-pointer" onclick="backToDashboard()">← Quay lại</div>
+            <h3 id="workspace-title">Tên bài tập</h3>
+            <div class="status-badge">Đang làm</div>
+        </header>
+        
+        <!-- THANH TAB DÀNH CHO MOBILE -->
+        <div class="mobile-tabs">
+            <button id="tab-questions" class="active" onclick="switchMobileTab('questions')">📝 Câu hỏi</button>
+            <button id="tab-ai" onclick="switchMobileTab('ai')">⚙️ Cấu hình & AI</button>
+        </div>
+
+        <div class="workspace-layout">
+            <!-- Cột Trái: Câu hỏi -->
+            <div class="left-panel active" id="panel-questions">
+                <div id="questions-list" class="questions-scroll"></div>
+            </div>
+
+            <!-- Cột Phải: Cấu hình & AI -->
+            <div class="right-panel" id="panel-ai">
+                <div class="panel-section">
+                    <h3>Cấu hình AI</h3>
+                    <div class="input-group">
+                        <label>Gemini API Key</label>
+                        <input type="password" id="apiKey" placeholder="AIzaSy...">
+                    </div>
+                    <div class="input-group">
+                        <label>Model</label>
+                        <input type="text" id="model" value="gemini-3.8-flash" readonly>
+                    </div>
+                    <button onclick="runAI()" id="btn-run-ai" class="btn-primary">⚡ Chạy AI giải bài</button>
+                </div>
+
+                <div class="panel-section flex-grow">
+                    <h3>AI Logs</h3>
+                    <div id="ai-logs" class="terminal">
+                        <div class="text-muted">> Hệ thống sẵn sàng...</div>
+                    </div>
+                </div>
+
+                <div class="panel-section">
+                    <h3>Nộp bài</h3>
+                    <div class="input-group">
+                        <label>Chế độ nộp</label>
+                        <select id="submitMode">
+                            <option value="1">Tự động nộp ngay</option>
+                            <option value="2">Hẹn giờ nộp</option>
+                            <option value="3">Không nộp (Chỉ lưu)</option>
+                        </select>
+                    </div>
+                    <div class="input-group" id="wait-time-group" style="display:none;">
+                        <label>Số phút chờ</label>
+                        <input type="number" id="waitMinutes" value="10">
+                    </div>
+                    <button onclick="submitAnswers()" id="btn-submit" class="btn-success">Nộp bài ngay</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>
