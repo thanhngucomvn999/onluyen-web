@@ -1,0 +1,313 @@
+const BACKEND_URL = "http://127.0.0.1:8000"; 
+let authToken = "";
+let currentAssignId = "";
+let currentQuestions = [];
+let currentPutUrl = "";
+let currentStartTime = 0;
+
+function showView(viewId) {
+    document.querySelectorAll('.view-container').forEach(v => v.classList.remove('active'));
+    document.getElementById(viewId).classList.add('active');
+}
+
+// Hàm chuyển Tab trên Mobile
+function switchMobileTab(tabName) {
+    if(window.innerWidth > 768) return; // Bỏ qua nếu đang dùng Desktop
+    
+    document.getElementById('tab-questions').classList.remove('active');
+    document.getElementById('tab-ai').classList.remove('active');
+    document.getElementById('panel-questions').classList.remove('active');
+    document.getElementById('panel-ai').classList.remove('active');
+
+    document.getElementById(`tab-${tabName}`).classList.add('active');
+    document.getElementById(`panel-${tabName}`).classList.add('active');
+}
+
+function logAI(msg, isError = false) {
+    const logs = document.getElementById('ai-logs');
+    const div = document.createElement('div');
+    div.innerHTML = `> ${msg}`;
+    if(isError) div.style.color = '#ef4444';
+    logs.appendChild(div);
+    logs.scrollTop = logs.scrollHeight;
+}
+
+async function handleLogin() {
+    const btn = document.getElementById('btn-login');
+    const err = document.getElementById('login-error');
+    btn.innerText = "Đang xử lý..."; btn.disabled = true; 
+    err.classList.add('hidden'); err.innerText = "";
+    
+    try {
+        const res = await fetch(`${BACKEND_URL}/api/login`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                username: document.getElementById('username').value,
+                password: document.getElementById('password').value
+            })
+        });
+        const data = await res.json();
+        
+        if (res.ok && data.token) {
+            authToken = data.token;
+            document.getElementById('display-user').innerText = data.display_name || "Học sinh";
+            showView('view-dashboard');
+            loadAssignments();
+        } else {
+            err.innerText = data.detail || "Đăng nhập thất bại!";
+            err.classList.remove('hidden');
+        }
+    } catch (e) {
+        err.innerText = "Lỗi kết nối Server!"; 
+        err.classList.remove('hidden');
+    } finally {
+        btn.innerText = "Đăng nhập"; btn.disabled = false;
+    }
+}
+
+async function loadAssignments() {
+    try {
+        const res = await fetch(`${BACKEND_URL}/api/assignments?token=${authToken}`);
+        const assignments = await res.json();
+        const grid = document.getElementById('assignment-grid');
+        grid.innerHTML = "";
+        
+        if(assignments.length === 0) {
+            grid.innerHTML = "<p>Không có bài tập nào chưa làm.</p>";
+            return;
+        }
+
+        assignments.forEach(a => {
+            const card = document.createElement('div');
+            card.className = 'assignment-card';
+            card.innerHTML = `
+                <h4>${a.name}</h4>
+                <p>Lớp: ${a.className}</p>
+                <div class="badge">${a.statusText}</div>
+            `;
+            card.onclick = () => openWorkspace(a);
+            grid.appendChild(card);
+        });
+    } catch (e) { alert("Lỗi tải danh sách bài!"); }
+}
+
+function logout() { authToken = ""; showView('view-login'); }
+function backToDashboard() { showView('view-dashboard'); }
+
+async function openWorkspace(assignment) {
+    currentAssignId = assignment.assignId;
+    document.getElementById('workspace-title').innerText = assignment.name;
+    document.getElementById('ai-logs').innerHTML = '<div class="text-muted">> Hệ thống sẵn sàng...</div>';
+    document.getElementById('questions-list').innerHTML = '<div style="text-align:center; padding: 50px;">Đang tải câu hỏi...</div>';
+    
+    // Reset về tab câu hỏi trên mobile
+    if(window.innerWidth <= 768) switchMobileTab('questions');
+
+    showView('view-workspace');
+
+    try {
+        const res = await fetch(`${BACKEND_URL}/api/get_questions`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ token: authToken, assign_id: currentAssignId })
+        });
+        const data = await res.json();
+        if(res.ok) {
+            currentQuestions = data.questions;
+            currentPutUrl = data.put_url;
+            currentStartTime = data.start_time;
+            renderQuestions();
+        } else {
+            document.getElementById('questions-list').innerHTML = `<div style="color:red; text-align:center;">Lỗi: ${data.detail}</div>`;
+        }
+    } catch (e) {
+        document.getElementById('questions-list').innerHTML = `<div style="color:red; text-align:center;">Lỗi kết nối!</div>`;
+    }
+}
+
+function renderQuestions() {
+    const list = document.getElementById('questions-list');
+    list.innerHTML = "";
+    
+    currentQuestions.forEach((q, index) => {
+        const div = document.createElement('div');
+        div.className = 'question-item';
+        div.id = `q-${q.stepId}`;
+        
+        let typeName = q.typeAnswer === 1 ? "Đúng/Sai" : (q.typeAnswer === 3 || q.typeAnswer === 5) ? "Tự luận" : "Trắc nghiệm";
+        
+        let optionsHtml = "";
+        if (q.typeAnswer === 1) {
+            optionsHtml = q.options.map((opt, i) => `
+                <div class="tf-row" style="display:flex; flex-direction:column; gap:10px; margin-bottom:15px; padding:12px; border:1px solid var(--border); border-radius:8px;">
+                    <div style="font-size:14px; line-height:1.5;"><b>Ý ${i+1}:</b> ${opt.content}</div>
+                    <select name="q_${q.stepId}_${i}" class="answer-select" style="width: 100%; padding: 10px;">
+                        <option value="false">Sai</option>
+                        <option value="true">Đúng</option>
+                    </select>
+                </div>
+            `).join('');
+        } else if (q.typeAnswer === 3 || q.typeAnswer === 5) {
+            optionsHtml = `<input type="text" class="manual-text" placeholder="Nhập đáp án..." id="text_${q.stepId}" style="width:100%; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg-input); color:white;">`;
+        } else {
+            optionsHtml = `
+                <select name="q_${q.stepId}" class="answer-select" style="width:100%; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg-input); color:white; font-size:14px;">
+                    <option value="" disabled ${q.options.some(o => o.userSelected) ? '' : 'selected'}>-- Chọn đáp án --</option>
+                    ${q.options.map((opt, i) => `<option value="${opt.idOption}" ${opt.userSelected ? 'selected' : ''}>${String.fromCharCode(65+i)}. ${opt.content}</option>`).join('')}
+                </select>
+            `;
+        }
+
+        div.innerHTML = `
+            <div class="q-header">
+                <span class="q-index">Câu ${index + 1}</span>
+                <span class="q-type">${typeName}</span>
+            </div>
+            <div class="q-content" id="content_${q.stepId}"></div>
+            <div class="options-container">${optionsHtml}</div>
+        `;
+        list.appendChild(div);
+
+        const contentDiv = document.getElementById(`content_${q.stepId}`);
+        if (q.content && q.content.trim() !== "") {
+            contentDiv.innerHTML = q.content;
+        } else {
+            contentDiv.innerHTML = "<i style='color:gray;'>(Không có nội dung câu hỏi)</i>";
+        }
+    });
+
+    if (window.renderMathInElement) {
+        renderMathInElement(list, {
+            delimiters: [
+                {left: '$$', right: '$$', display: true},
+                {left: '$', right: '$', display: false},
+                {left: '\\(', right: '\\)', display: false},
+                {left: '\\[', right: '\\]', display: true}
+            ],
+            throwOnError: false
+        });
+    }
+}
+
+async function runAI() {
+    const apiKey = document.getElementById('apiKey').value;
+    if (!apiKey) return alert("Vui lòng nhập API Key!");
+    
+    const btn = document.getElementById('btn-run-ai');
+    btn.disabled = true; btn.innerText = "Đang giải...";
+    document.getElementById('ai-logs').innerHTML = "";
+    logAI("Bắt đầu quá trình giải bằng AI...");
+    
+    const delay = 2;
+    
+    try {
+        const res = await fetch(`${BACKEND_URL}/api/solve`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                token: authToken,
+                api_key: apiKey,
+                model: document.getElementById('model').value,
+                questions: currentQuestions,
+                delay_per_question: delay
+            })
+        });
+        const data = await res.json();
+        
+        if(res.ok) {
+            const answers = data.answers;
+            let count = 0;
+            
+            for (const [stepId, ansObj] of Object.entries(answers)) {
+                count++;
+                const qDiv = document.getElementById(`q-${stepId}`);
+                if(!qDiv) continue;
+                
+                const qIndex = currentQuestions.findIndex(x => x.stepId == stepId);
+                logAI(`Câu ${qIndex + 1}: AI chọn <b>${ansObj.display}</b>`);
+                
+                const ansArr = ansObj.value;
+                
+                if (Array.isArray(ansArr) && ansArr.length > 0 && typeof ansArr[0] === 'number') {
+                    const sel = qDiv.querySelector(`select[name="q_${stepId}"]`);
+                    if (sel) sel.value = ansArr[0];
+                } else if (Array.isArray(ansArr) && (ansArr[0] === "true" || ansArr[0] === "false")) {
+                    ansArr.forEach((val, i) => {
+                        const sel = qDiv.querySelector(`select[name="q_${stepId}_${i}"]`);
+                        if (sel) sel.value = val;
+                    });
+                } else if (Array.isArray(ansArr) && ansArr.length > 0) {
+                    const txt = qDiv.querySelector(`#text_${stepId}`);
+                    if (txt) txt.value = ansArr[0];
+                }
+            }
+            logAI(`<b>Hoàn thành! Đã điền đáp án cho ${count} câu.</b>`);
+        } else {
+            logAI("Lỗi từ Server: " + data.detail, true);
+        }
+    } catch (e) {
+        logAI("Lỗi kết nối trong quá trình giải!", true);
+    } finally {
+        btn.disabled = false; btn.innerText = "⚡ Chạy AI giải bài";
+    }
+}
+
+async function submitAnswers() {
+    const mode = document.getElementById('submitMode').value;
+    const waitMins = parseInt(document.getElementById('waitMinutes').value);
+    const btn = document.getElementById('btn-submit');
+    
+    let s3Answers = [];
+    currentQuestions.forEach(q => {
+        const stepId = q.stepId;
+        if (q.typeAnswer === 1) {
+            const opts = q.options.map((_, i) => {
+                const sel = document.querySelector(`select[name="q_${stepId}_${i}"]`);
+                return sel ? sel.value : "false";
+            });
+            s3Answers.push({ stepId: stepId, optionId: [], optionText: opts });
+        } else if (q.typeAnswer === 3 || q.typeAnswer === 5) {
+            const txt = document.getElementById(`text_${stepId}`).value || "1";
+            s3Answers.push({ stepId: stepId, optionId: [], optionText: [txt] });
+        } else {
+            const sel = document.querySelector(`select[name="q_${stepId}"]`);
+            if (sel && sel.value !== "") {
+                s3Answers.push({ stepId: stepId, optionId: [parseInt(sel.value)], optionText: [] });
+            } else {
+                s3Answers.push({ stepId: stepId, optionId: [q.options[0].idOption], optionText: [] });
+            }
+        }
+    });
+
+    btn.innerText = "Đang nộp..."; btn.disabled = true;
+    logAI("Đang gửi dữ liệu lên hệ thống...");
+
+    try {
+        const res = await fetch(`${BACKEND_URL}/api/submit`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                token: authToken,
+                assign_id: currentAssignId,
+                put_url: currentPutUrl,
+                start_time: currentStartTime,
+                s3_answers: s3Answers,
+                submit_mode: mode,
+                wait_minutes: waitMins
+            })
+        });
+        const data = await res.json();
+        if(res.ok) {
+            logAI("🎉 " + data.message);
+            alert(data.message);
+            backToDashboard();
+        } else {
+            logAI("Lỗi nộp bài: " + data.detail, true);
+        }
+    } catch (e) {
+        logAI("Lỗi kết nối khi nộp bài!", true);
+    } finally {
+        btn.innerText = "Nộp bài ngay"; btn.disabled = false;
+    }
+}
+
+document.getElementById('submitMode').addEventListener('change', (e) => {
+    document.getElementById('wait-time-group').style.display = e.target.value === "2" ? "block" : "none";
+});
