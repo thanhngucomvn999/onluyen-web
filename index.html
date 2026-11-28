@@ -39,6 +39,12 @@
         </header>
         <main class="dashboard-content">
             <h1>Bài tập của bạn</h1>
+
+            <div class="status-tabs">
+                <button id="tab-status-todo" class="status-tab active" onclick="loadAssignments('todo')">📝 Chưa làm</button>
+                <button id="tab-status-done" class="status-tab" onclick="loadAssignments('done')">✅ Đã nộp</button>
+            </div>
+
             <div id="assignment-grid" class="grid-container"></div>
         </main>
     </div>
@@ -49,30 +55,59 @@
             <h3 id="workspace-title">Tên bài tập</h3>
             <div class="status-badge">Đang làm</div>
         </header>
-        
-        <!-- THANH TAB DÀNH CHO MOBILE -->
+
         <div class="mobile-tabs">
             <button id="tab-questions" class="active" onclick="switchMobileTab('questions')">📝 Câu hỏi</button>
             <button id="tab-ai" onclick="switchMobileTab('ai')">⚙️ Cấu hình & AI</button>
         </div>
 
         <div class="workspace-layout">
-            <!-- Cột Trái: Câu hỏi -->
             <div class="left-panel active" id="panel-questions">
                 <div id="questions-list" class="questions-scroll"></div>
             </div>
 
-            <!-- Cột Phải: Cấu hình & AI -->
             <div class="right-panel" id="panel-ai">
                 <div class="panel-section">
                     <h3>Cấu hình AI</h3>
+
                     <div class="input-group">
-                        <label>Gemini API Key</label>
-                        <input type="password" id="apiKey" placeholder="AIzaSy...">
+                        <label>Solver</label>
+                        <select id="solverType">
+                            <option value="gemini">Google Gemini (chính xác cao)</option>
+                            <option value="jev">Jev Classifier (miễn phí, không cần key)</option>
+                        </select>
                     </div>
+
+                    <div id="gemini-fields">
+                        <div class="input-group">
+                            <label>Gemini API Key</label>
+                            <input type="password" id="apiKey" placeholder="AIzaSy...">
+                        </div>
+                        <div class="input-group">
+                            <label>Model</label>
+                            <input type="text" id="model" placeholder="gemini-2.0-flash">
+                            <small style="color:var(--text-muted); font-size:11px;">VD: gemini-2.0-flash, gemini-2.5-flash, gemini-1.5-flash</small>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel-section">
+                    <h3>Phân bổ thời gian</h3>
                     <div class="input-group">
-                        <label>Model</label>
-                        <input type="text" id="model" value="gemini-3.8-flash" readonly>
+                        <label>Chế độ</label>
+                        <select id="pacingMode">
+                            <option value="1">Tối đa (không chờ)</option>
+                            <option value="2">Chia đều tổng thời gian</option>
+                            <option value="3">Cố định giây/câu</option>
+                        </select>
+                    </div>
+                    <div class="input-group" id="total-minutes-group" style="display:none;">
+                        <label>Tổng thời gian làm bài (phút)</label>
+                        <input type="number" id="totalMinutes" value="10" min="1">
+                    </div>
+                    <div class="input-group" id="sec-per-q-group" style="display:none;">
+                        <label>Số giây mỗi câu</label>
+                        <input type="number" id="secPerQ" value="15" min="1">
                     </div>
                     <button onclick="runAI()" id="btn-run-ai" class="btn-primary">⚡ Chạy AI giải bài</button>
                 </div>
@@ -91,12 +126,12 @@
                         <select id="submitMode">
                             <option value="1">Tự động nộp ngay</option>
                             <option value="2">Hẹn giờ nộp</option>
-                            <option value="3">Không nộp (Chỉ lưu)</option>
+                            <option value="3">Không nộp (chỉ lưu S3)</option>
                         </select>
                     </div>
                     <div class="input-group" id="wait-time-group" style="display:none;">
                         <label>Số phút chờ</label>
-                        <input type="number" id="waitMinutes" value="10">
+                        <input type="number" id="waitMinutes" value="10" min="1">
                     </div>
                     <button onclick="submitAnswers()" id="btn-submit" class="btn-success">Nộp bài ngay</button>
                 </div>
