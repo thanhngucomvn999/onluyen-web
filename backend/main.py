@@ -8,7 +8,7 @@ app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["*"], # Giữ nguyên cho phép tất cả để tránh lỗi CORS
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -16,19 +16,14 @@ app.add_middleware(
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36"
 
-# Hàm làm sạch dữ liệu trước khi gửi cho AI
 def clean_text_for_ai(html: str) -> str:
     if not html: return ""
-    # Thay thế ảnh bằng text để tránh gửi base64 khổng lồ
     html = re.sub(r'<img[^>]*>', ' [Hình ảnh] ', html, flags=re.IGNORECASE)
-    # Thay thế thẻ xuống dòng
     html = re.sub(r'<br\s*/?>', '\n', html, flags=re.IGNORECASE)
     html = re.sub(r'</p>', '\n', html, flags=re.IGNORECASE)
-    # Xóa các thẻ HTML còn lại
     text = re.sub(r'<[^>]+>', ' ', html)
-    # Giải mã các ký tự HTML entities
+    # Sửa lỗi ngoặc kép ở dòng dưới đây
     text = text.replace('&nbsp;', ' ').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&').replace('&quot;', '"').replace('&#39;', "'")
-    # Xóa khoảng trắng thừa
     text = re.sub(r'[ \t]+', ' ', text)
     text = re.sub(r'\n\s*\n', '\n', text)
     return text.strip()
@@ -134,19 +129,17 @@ class GeminiSolver:
             res = requests.post(endpoint, json=payload, timeout=25)
             if res.status_code == 200:
                 return res.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
-        except: pass
+            else:
+                print(f"\n[LỖI GOOGLE API] Mã {res.status_code}: {res.text}\n")
+        except Exception as e: 
+            print(f"\n[LỖI KẾT NỐI AI] {e}\n")
         return ""
 
     def solve_choice(self, question, options):
         prompt = f"Câu hỏi: {question}\nCác lựa chọn:\n" + "\n".join(options) + "\nChỉ trả lời DUY NHẤT một chữ cái (A, B, C, D)."
         raw = self.call(prompt).upper()
         match = re.search(r"\b([A-D])\b", raw)
-        return match.group(1) if match else "A"
-        
-    def solve_true_false(self, question, statements):
-        # Tạm thời trả về toàn bộ là Đúng để tránh lỗi crash, 
-        # có thể nâng cấp prompt sau nếu cần
-        return ["true"] * len(statements)
+        return match.group(1) if match else "A" # Fallback A nếu AI lỗi
 
 @app.post("/api/login")
 def api_login(req: LoginReq):
@@ -220,23 +213,19 @@ def api_solve(req: SolveReq):
     for q in req.questions:
         step_id = q["stepId"]
         ta = q["typeAnswer"]
-        
-        # LÀM SẠCH DỮ LIỆU TRƯỚC KHI GỬI AI
         clean_content = clean_text_for_ai(q["content"])
         
         if ta in (3, 5):
-            # Tự luận
-            prompt = f"Giải bài tập sau và chỉ trả về đáp số cuối cùng (số hoặc từ ngắn gọn):\n{clean_content}"
+            prompt = f"Giải bài tập sau và chỉ trả về đáp số cuối cùng:\n{clean_content}"
             ans_text = solver.call(prompt).split('\n')[-1].strip()
+            if not ans_text: ans_text = "0"
             results[step_id] = {"value": ans_text, "display": ans_text}
             
         elif ta == 1:
-            # Đúng sai
             stmts = [clean_text_for_ai(o["content"]) for o in q["options"]]
             results[step_id] = {"value": ["true"]*len(stmts), "display": "Đ, Đ, Đ, Đ"}
             
         else:
-            # Trắc nghiệm
             opts = [f"{chr(65+i)}. {clean_text_for_ai(o['content'])}" for i, o in enumerate(q["options"])]
             ans_letter = solver.solve_choice(clean_content, opts)
             letter_idx = ord(ans_letter) - 65

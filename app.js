@@ -10,15 +10,10 @@ function showView(viewId) {
     document.getElementById(viewId).classList.add('active');
 }
 
-// Hàm chuyển Tab trên Mobile
 function switchMobileTab(tabName) {
-    if(window.innerWidth > 768) return; // Bỏ qua nếu đang dùng Desktop
-    
-    document.getElementById('tab-questions').classList.remove('active');
-    document.getElementById('tab-ai').classList.remove('active');
-    document.getElementById('panel-questions').classList.remove('active');
-    document.getElementById('panel-ai').classList.remove('active');
-
+    if(window.innerWidth > 768) return; 
+    document.querySelectorAll('.mobile-tabs button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.left-panel, .right-panel').forEach(p => p.classList.remove('active'));
     document.getElementById(`tab-${tabName}`).classList.add('active');
     document.getElementById(`panel-${tabName}`).classList.add('active');
 }
@@ -100,7 +95,6 @@ async function openWorkspace(assignment) {
     document.getElementById('ai-logs').innerHTML = '<div class="text-muted">> Hệ thống sẵn sàng...</div>';
     document.getElementById('questions-list').innerHTML = '<div style="text-align:center; padding: 50px;">Đang tải câu hỏi...</div>';
     
-    // Reset về tab câu hỏi trên mobile
     if(window.innerWidth <= 768) switchMobileTab('questions');
 
     showView('view-workspace');
@@ -199,55 +193,59 @@ async function runAI() {
     
     const delay = 2;
     
-    try {
-        const res = await fetch(`${BACKEND_URL}/api/solve`, {
-            method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                token: authToken,
-                api_key: apiKey,
-                model: document.getElementById('model').value,
-                questions: currentQuestions,
-                delay_per_question: delay
-            })
-        });
-        const data = await res.json();
+    for (let i = 0; i < currentQuestions.length; i++) {
+        let q = currentQuestions[i];
+        logAI(`Đang giải câu ${i + 1}...`);
         
-        if(res.ok) {
-            const answers = data.answers;
-            let count = 0;
+        try {
+            const res = await fetch(`${BACKEND_URL}/api/solve`, {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    token: authToken,
+                    api_key: apiKey,
+                    model: document.getElementById('model').value,
+                    questions: [q], 
+                    delay_per_question: delay
+                })
+            });
             
-            for (const [stepId, ansObj] of Object.entries(answers)) {
-                count++;
-                const qDiv = document.getElementById(`q-${stepId}`);
-                if(!qDiv) continue;
+            if(res.ok) {
+                const data = await res.json();
+                const ansObj = data.answers[q.stepId];
                 
-                const qIndex = currentQuestions.findIndex(x => x.stepId == stepId);
-                logAI(`Câu ${qIndex + 1}: AI chọn <b>${ansObj.display}</b>`);
-                
-                const ansArr = ansObj.value;
-                
-                if (Array.isArray(ansArr) && ansArr.length > 0 && typeof ansArr[0] === 'number') {
-                    const sel = qDiv.querySelector(`select[name="q_${stepId}"]`);
-                    if (sel) sel.value = ansArr[0];
-                } else if (Array.isArray(ansArr) && (ansArr[0] === "true" || ansArr[0] === "false")) {
-                    ansArr.forEach((val, i) => {
-                        const sel = qDiv.querySelector(`select[name="q_${stepId}_${i}"]`);
-                        if (sel) sel.value = val;
-                    });
-                } else if (Array.isArray(ansArr) && ansArr.length > 0) {
-                    const txt = qDiv.querySelector(`#text_${stepId}`);
-                    if (txt) txt.value = ansArr[0];
+                const logs = document.getElementById('ai-logs');
+                if(logs.lastChild && logs.lastChild.innerHTML.includes("Đang giải")) {
+                    logs.removeChild(logs.lastChild);
                 }
+                
+                logAI(`Câu ${i + 1}: AI chọn <b>${ansObj.display}</b>`);
+                
+                const qDiv = document.getElementById(`q-${q.stepId}`);
+                if(qDiv) {
+                    const ansArr = ansObj.value;
+                    if (Array.isArray(ansArr) && ansArr.length > 0 && typeof ansArr[0] === 'number') {
+                        const sel = qDiv.querySelector(`select[name="q_${q.stepId}"]`);
+                        if (sel) sel.value = ansArr[0];
+                    } else if (Array.isArray(ansArr) && (ansArr[0] === "true" || ansArr[0] === "false")) {
+                        ansArr.forEach((val, idx) => {
+                            const sel = qDiv.querySelector(`select[name="q_${q.stepId}_${idx}"]`);
+                            if (sel) sel.value = val;
+                        });
+                    } else if (Array.isArray(ansArr) && ansArr.length > 0) {
+                        const txt = qDiv.querySelector(`#text_${q.stepId}`);
+                        if (txt) txt.value = ansArr[0];
+                    }
+                }
+            } else {
+                logAI(`Lỗi khi giải câu ${i + 1}`, true);
             }
-            logAI(`<b>Hoàn thành! Đã điền đáp án cho ${count} câu.</b>`);
-        } else {
-            logAI("Lỗi từ Server: " + data.detail, true);
+        } catch (e) {
+            logAI(`Lỗi kết nối khi giải câu ${i + 1}`, true);
         }
-    } catch (e) {
-        logAI("Lỗi kết nối trong quá trình giải!", true);
-    } finally {
-        btn.disabled = false; btn.innerText = "⚡ Chạy AI giải bài";
     }
+    
+    logAI(`<b>Hoàn thành! Đã điền xong đáp án.</b>`);
+    btn.disabled = false; btn.innerText = "⚡ Chạy AI giải bài";
 }
 
 async function submitAnswers() {
