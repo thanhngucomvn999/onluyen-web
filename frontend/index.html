@@ -8,8 +8,7 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.js"></script>
     <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/contrib/auto-render.min.js"></script>
-    <!-- Đã sửa: Dùng ./style.css để chạy chuẩn trên Github Pages -->
-    <link rel="stylesheet" href="./style.css">
+    <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div id="view-login" class="view-container active">
@@ -40,10 +39,12 @@
         </header>
         <main class="dashboard-content">
             <h1>Bài tập của bạn</h1>
+
             <div class="status-tabs">
                 <button id="tab-status-todo" class="status-tab active" onclick="loadAssignments('todo')">📝 Chưa làm</button>
                 <button id="tab-status-done" class="status-tab" onclick="loadAssignments('done')">✅ Đã nộp</button>
             </div>
+
             <div id="assignment-grid" class="grid-container"></div>
         </main>
     </div>
@@ -54,24 +55,29 @@
             <h3 id="workspace-title">Tên bài tập</h3>
             <div class="status-badge">Đang làm</div>
         </header>
+
         <div class="mobile-tabs">
             <button id="tab-questions" class="active" onclick="switchMobileTab('questions')">📝 Câu hỏi</button>
             <button id="tab-ai" onclick="switchMobileTab('ai')">⚙️ Cấu hình & AI</button>
         </div>
+
         <div class="workspace-layout">
             <div class="left-panel active" id="panel-questions">
                 <div id="questions-list" class="questions-scroll"></div>
             </div>
+
             <div class="right-panel" id="panel-ai">
                 <div class="panel-section">
                     <h3>Cấu hình AI</h3>
+
                     <div class="input-group">
                         <label>Solver</label>
                         <select id="solverType">
-                            <option value="gemini">Google Gemini</option>
-                            <option value="jev">Jev Classifier</option>
+                            <option value="gemini">Google Gemini (chính xác cao)</option>
+                            <option value="jev">Jev Classifier (miễn phí, không cần key)</option>
                         </select>
                     </div>
+
                     <div id="gemini-fields">
                         <div class="input-group">
                             <label>Gemini API Key</label>
@@ -79,15 +85,12 @@
                         </div>
                         <div class="input-group">
                             <label>Model</label>
-                            <select id="model">
-                                <option value="gemini-3.8-flash">gemini-3.8-flash (Khuyên dùng)</option>
-                                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                                <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-                                <option value="gemini-1.5-flash">gemini-1.5-flash</option>
-                            </select>
+                            <input type="text" id="model" placeholder="gemini-2.0-flash">
+                            <small style="color:var(--text-muted); font-size:11px;">VD: gemini-2.0-flash, gemini-2.5-flash, gemini-1.5-flash</small>
                         </div>
                     </div>
                 </div>
+
                 <div class="panel-section">
                     <h3>Phân bổ thời gian</h3>
                     <div class="input-group">
@@ -108,12 +111,14 @@
                     </div>
                     <button onclick="runAI()" id="btn-run-ai" class="btn-primary">⚡ Chạy AI giải bài</button>
                 </div>
+
                 <div class="panel-section flex-grow">
                     <h3>AI Logs</h3>
                     <div id="ai-logs" class="terminal">
                         <div class="text-muted">> Hệ thống sẵn sàng...</div>
                     </div>
                 </div>
+
                 <div class="panel-section">
                     <h3>Nộp bài</h3>
                     <div class="input-group">
@@ -133,7 +138,7 @@
             </div>
         </div>
     </div>
-    <!-- Đã sửa: Dùng ./app.js -->
-    <script src="./app.js"></script>
+
+    <script src="app.js"></script>
 </body>
 </html>

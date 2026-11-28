@@ -202,23 +202,28 @@ class BaseSolver:
 
 class JevClassifierSolver(BaseSolver):
     BASE_URL = "https://classifier.dev"
+
     def _query(self, labels, text):
         safe_labels = ",".join(labels)
         safe_text = urllib.parse.quote(text[:800])
         url = f"{self.BASE_URL}/{safe_labels}/{safe_text}"
         try:
             res = requests.get(url, timeout=15)
-            if res.status_code == 200: return res.text.strip()
-        except Exception: pass
+            if res.status_code == 200:
+                return res.text.strip()
+        except Exception:
+            pass
         return labels[0]
 
     def solve_choice(self, question, options):
         opt_labels = ["A", "B", "C", "D"][:len(options)]
-        if not opt_labels: return "A"
+        if not opt_labels:
+            return "A"
         query = f"Câu hỏi: {question}\n" + "\n".join(options)
         pred = self._query(opt_labels, query)
         for label in opt_labels:
-            if label.lower() in pred.lower(): return label
+            if label.lower() in pred.lower():
+                return label
         return opt_labels[0]
 
     def solve_true_false(self, question, statements):
@@ -226,13 +231,17 @@ class JevClassifierSolver(BaseSolver):
         for stmt in statements:
             query = f"Trong ngữ cảnh câu hỏi: '{question}'. Nhận định sau đây là đúng hay sai: '{stmt}'"
             pred = self._query(["Dung", "Sai"], query)
-            results.append("Đ" if "dung" in pred.lower() else "S")
+            if "dung" in pred.lower():
+                results.append("Đ")
+            else:
+                results.append("S")
         return results
 
-    def solve_text(self, question): return "1"
+    def solve_text(self, question):
+        return "1"
 
 class GeminiSolver(BaseSolver):
-    def __init__(self, api_key: str, model: str = "gemini-3.8-flash"):
+    def __init__(self, api_key: str, model: str = "gemini-2.0-flash"):
         self.api_key = api_key
         self.model = model
         self.genai_client = None
@@ -252,9 +261,10 @@ class GeminiSolver(BaseSolver):
                 response = self.genai_client.models.generate_content(
                     model=self.model, contents=prompt, config=config
                 )
-                if response and response.text: return response.text.strip()
+                if response and response.text:
+                    return response.text.strip()
             except Exception:
-                fallback_chain = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
+                fallback_chain = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
                 for next_model in fallback_chain:
                     if next_model != self.model:
                         try:
@@ -262,11 +272,16 @@ class GeminiSolver(BaseSolver):
                                 model=next_model, contents=prompt,
                                 config=self.types.GenerateContentConfig(temperature=0.1, max_output_tokens=256)
                             )
-                            if response and response.text: return response.text.strip()
-                        except Exception: pass
+                            if response and response.text:
+                                return response.text.strip()
+                        except Exception:
+                            pass
 
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
-        payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256}}
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256}
+        }
         try:
             res = requests.post(endpoint, headers={"Content-Type": "application/json"}, json=payload, timeout=25)
             if res.status_code == 200:
@@ -274,8 +289,10 @@ class GeminiSolver(BaseSolver):
                 candidates = data.get("candidates", [])
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
-                    if parts: return parts[0].get("text", "").strip()
-        except Exception: pass
+                    if parts:
+                        return parts[0].get("text", "").strip()
+        except Exception:
+            pass
         return ""
 
     def solve_choice(self, question, options):
@@ -288,7 +305,8 @@ class GeminiSolver(BaseSolver):
         raw = self._call(prompt)
         max_letter = chr(65 + len(options) - 1) if options else "D"
         match = re.search(rf"\b([A-{max_letter}])\b", raw.upper())
-        if match: return match.group(1)
+        if match:
+            return match.group(1)
         return "A"
 
     def solve_true_false(self, question, statements):
@@ -303,9 +321,12 @@ class GeminiSolver(BaseSolver):
         tokens = [t.strip().upper() for t in raw.replace(".", ",").split(",") if t.strip()]
         res = []
         for t in tokens:
-            if "Đ" in t or "D" in t or "TRUE" in t: res.append("Đ")
-            elif "S" in t or "FALSE" in t: res.append("S")
-        while len(res) < len(statements): res.append("Đ")
+            if "Đ" in t or "D" in t or "TRUE" in t:
+                res.append("Đ")
+            elif "S" in t or "FALSE" in t:
+                res.append("S")
+        while len(res) < len(statements):
+            res.append("Đ")
         return res[:len(statements)]
 
     def solve_text(self, question):
@@ -329,7 +350,7 @@ class GetQuestionsReq(BaseModel):
 class SolveReq(BaseModel):
     solver_type: str = "gemini"
     api_key: str = ""
-    model: str = "gemini-3.8-flash"
+    model: str = "gemini-2.0-flash"
     question: Dict[str, Any]
 
 class SubmitReq(BaseModel):
@@ -345,7 +366,8 @@ class SubmitReq(BaseModel):
 def api_login(req: LoginReq):
     client = OnluyenClient()
     success, result = client.login(req.username, req.password)
-    if success: return result
+    if success:
+        return result
     raise HTTPException(status_code=401, detail=str(result))
 
 @app.get("/api/assignments")
@@ -354,14 +376,11 @@ def api_assignments(token: str, status: str = "todo"):
     client.session.headers.update({"authorization": f"Bearer {token}"})
     return client.get_assignments(filter_status=status)
 
-# TỐI ƯU: Dùng async để không block server khi tải đề
 @app.post("/api/get_questions")
-async def api_get_questions(req: GetQuestionsReq):
+def api_get_questions(req: GetQuestionsReq):
     client = OnluyenClient()
     client.session.headers.update({"authorization": f"Bearer {req.token}"})
-    # Dùng asyncio.to_thread để chạy requests (blocking) mà không treo FastAPI
-    test_data = await asyncio.to_thread(client.get_test_data, req.assign_id)
-    
+    test_data = client.get_test_data(req.assign_id)
     if not test_data:
         raise HTTPException(status_code=400, detail="Không tải được đề")
     return {
@@ -372,48 +391,50 @@ async def api_get_questions(req: GetQuestionsReq):
 
 @app.post("/api/solve")
 def api_solve(req: SolveReq):
-    try:
-        if req.solver_type == "jev":
-            solver: BaseSolver = JevClassifierSolver()
-        else:
-            solver = GeminiSolver(req.api_key, req.model)
+    if req.solver_type == "jev":
+        solver: BaseSolver = JevClassifierSolver()
+    else:
+        solver = GeminiSolver(req.api_key, req.model)
 
-        q = req.question
-        q_type = q["type"]
-        step_id = q["stepId"]
-        content = q["content"]
+    q = req.question
+    q_type = q["type"]
+    step_id = q["stepId"]
+    content = q["content"]
 
-        if q_type == "choice":
-            if not q.get("options"): raise ValueError(f"Câu {step_id} thiếu đáp án")
-            opts_text = [f"{chr(65+i)}. {opt['text']}" for i, opt in enumerate(q["options"])]
-            ans_letter = solver.solve_choice(content, opts_text)
-            letter_idx = ord(ans_letter.upper()) - 65
-            if not (0 <= letter_idx < len(q["options"])): letter_idx = 0
-            chosen_opt_id = q["options"][letter_idx]["idOption"]
-            s3_answer = {"stepId": step_id, "optionId": [chosen_opt_id], "optionText": []}
-            display = f"{ans_letter}. {q['options'][letter_idx]['text']}"
-        elif q_type == "true_false":
-            stmts = [opt["text"] for opt in q["options"]]
-            tf_list = solver.solve_true_false(content, stmts)
-            opt_texts = ["true" if v == "Đ" else "false" for v in tf_list]
-            s3_answer = {"stepId": step_id, "optionId": [], "optionText": opt_texts}
-            display = ", ".join(tf_list)
-        else:
-            text_ans = solver.solve_text(content)
-            s3_answer = {"stepId": step_id, "optionId": [], "optionText": [text_ans]}
-            display = text_ans
+    if q_type == "choice":
+        if not q.get("options"):
+            raise HTTPException(422, detail=f"Câu {step_id} thiếu đáp án")
+        opts_text = [f"{chr(65+i)}. {opt['text']}" for i, opt in enumerate(q["options"])]
+        ans_letter = solver.solve_choice(content, opts_text)
+        letter_idx = ord(ans_letter.upper()) - 65
+        if not (0 <= letter_idx < len(q["options"])):
+            letter_idx = 0
+        chosen_opt_id = q["options"][letter_idx]["idOption"]
+        s3_answer = {"stepId": step_id, "optionId": [chosen_opt_id], "optionText": []}
+        display = f"{ans_letter}. {q['options'][letter_idx]['text']}"
 
-        return {"display": display, "s3_answer": s3_answer, "solver": req.solver_type}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    elif q_type == "true_false":
+        stmts = [opt["text"] for opt in q["options"]]
+        tf_list = solver.solve_true_false(content, stmts)
+        opt_texts = ["true" if v == "Đ" else "false" for v in tf_list]
+        s3_answer = {"stepId": step_id, "optionId": [], "optionText": opt_texts}
+        display = ", ".join(tf_list)
+
+    else:
+        text_ans = solver.solve_text(content)
+        s3_answer = {"stepId": step_id, "optionId": [], "optionText": [text_ans]}
+        display = text_ans
+
+    return {"display": display, "s3_answer": s3_answer, "solver": req.solver_type}
 
 @app.post("/api/submit")
 async def api_submit(req: SubmitReq):
     client = OnluyenClient()
     client.session.headers.update({"authorization": f"Bearer {req.token}"})
 
-    saved, msg = await asyncio.to_thread(client.upload_to_s3, req.put_url, req.s3_answers)
-    if not saved: raise HTTPException(status_code=500, detail=f"Lỗi upload S3: {msg}")
+    saved, msg = client.upload_to_s3(req.put_url, req.s3_answers)
+    if not saved:
+        raise HTTPException(status_code=500, detail=f"Lỗi upload S3: {msg}")
 
     if req.submit_mode == "3":
         return {"message": "Đã lưu đáp án thành công, KHÔNG nộp bài.", "score": None}
@@ -421,7 +442,8 @@ async def api_submit(req: SubmitReq):
     if req.submit_mode == "2":
         elapsed = int(time.time()) - req.start_time
         wait_secs = max(0, (req.wait_minutes * 60) - elapsed)
-        if wait_secs > 0: await asyncio.sleep(wait_secs)
+        if wait_secs > 0:
+            await asyncio.sleep(wait_secs)
 
     res = await asyncio.to_thread(client.submit, req.assign_id)
     if not res.get("success", True):
@@ -430,5 +452,6 @@ async def api_submit(req: SubmitReq):
     result_info = res.get("result", {}) or {}
     score = result_info.get("totalScore") or result_info.get("score")
     message = "Nộp bài thành công!"
-    if score is not None: message += f" Điểm: {score}/10"
+    if score is not None:
+        message += f" Điểm: {score}/10"
     return {"message": message, "score": score}
