@@ -1,1 +1,4 @@
-fastapi\nuvicorn\nrequests\npydantic
+fastapi
+uvicorn
+requests
+pydantic
