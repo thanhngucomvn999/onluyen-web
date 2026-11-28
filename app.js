@@ -142,26 +142,26 @@ function renderQuestions() {
         div.className = 'question-item';
         div.id = `q-${q.stepId}`;
         
-        let typeName = q.typeAnswer === 1 ? "Đúng/Sai" : (q.typeAnswer === 3 || q.typeAnswer === 5) ? "Tự luận" : "Trắc nghiệm";
+        let typeName = q.type === "true_false" ? "Đúng/Sai" : (q.type === "text") ? "Tự luận" : "Trắc nghiệm";
         
         let optionsHtml = "";
-        if (q.typeAnswer === 1) {
+        if (q.type === "true_false") {
             optionsHtml = q.options.map((opt, i) => `
                 <div class="tf-row" style="display:flex; flex-direction:column; gap:10px; margin-bottom:15px; padding:12px; border:1px solid var(--border); border-radius:8px;">
-                    <div style="font-size:14px; line-height:1.5;"><b>Ý ${i+1}:</b> ${opt.content}</div>
+                    <div style="font-size:14px; line-height:1.5;"><b>Ý ${i+1}:</b> ${opt.text}</div>
                     <select name="q_${q.stepId}_${i}" class="answer-select" style="width: 100%; padding: 10px;">
                         <option value="false">Sai</option>
                         <option value="true">Đúng</option>
                     </select>
                 </div>
             `).join('');
-        } else if (q.typeAnswer === 3 || q.typeAnswer === 5) {
+        } else if (q.type === "text") {
             optionsHtml = `<input type="text" class="manual-text" placeholder="Nhập đáp án..." id="text_${q.stepId}" style="width:100%; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg-input); color:white;">`;
         } else {
             optionsHtml = `
                 <select name="q_${q.stepId}" class="answer-select" style="width:100%; padding:12px; border-radius:8px; border:1px solid var(--border); background:var(--bg-input); color:white; font-size:14px;">
-                    <option value="" disabled ${q.options.some(o => o.userSelected) ? '' : 'selected'}>-- Chọn đáp án --</option>
-                    ${q.options.map((opt, i) => `<option value="${opt.idOption}" ${opt.userSelected ? 'selected' : ''}>${String.fromCharCode(65+i)}. ${opt.content}</option>`).join('')}
+                    <option value="" disabled selected>-- Chọn đáp án --</option>
+                    ${q.options.map((opt, i) => `<option value="${opt.idOption}">${String.fromCharCode(65+i)}. ${opt.text}</option>`).join('')}
                 </select>
             `;
         }
@@ -171,17 +171,10 @@ function renderQuestions() {
                 <span class="q-index">Câu ${index + 1}</span>
                 <span class="q-type">${typeName}</span>
             </div>
-            <div class="q-content" id="content_${q.stepId}"></div>
+            <div class="q-content">${q.content}</div>
             <div class="options-container">${optionsHtml}</div>
         `;
         list.appendChild(div);
-
-        const contentDiv = document.getElementById(`content_${q.stepId}`);
-        if (q.content && q.content.trim() !== "") {
-            contentDiv.innerHTML = q.content;
-        } else {
-            contentDiv.innerHTML = "<i style='color:gray;'>(Không có nội dung câu hỏi)</i>";
-        }
     });
 
     if (window.renderMathInElement) {
@@ -206,8 +199,6 @@ async function runAI() {
     document.getElementById('ai-logs').innerHTML = "";
     logAI("Bắt đầu quá trình giải bằng AI...");
     
-    const delay = 2;
-    
     for (let i = 0; i < currentQuestions.length; i++) {
         let q = currentQuestions[i];
         logAI(`Đang giải câu ${i + 1}...`);
@@ -216,39 +207,37 @@ async function runAI() {
             const res = await fetch(`${BACKEND_URL}/api/solve`, {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({
-                    token: authToken,
                     api_key: apiKey,
                     model: document.getElementById('model').value,
-                    questions: [q], 
-                    delay_per_question: delay
+                    question: q
                 })
             });
             
             if(res.ok) {
                 const data = await res.json();
-                const ansObj = data.answers[q.stepId];
                 
                 const logs = document.getElementById('ai-logs');
                 if(logs.lastChild && logs.lastChild.innerHTML.includes("Đang giải")) {
                     logs.removeChild(logs.lastChild);
                 }
                 
-                logAI(`Câu ${i + 1}: AI chọn <b>${ansObj.display}</b>`);
+                logAI(`Câu ${i + 1}: AI chọn <b>${data.display}</b>`);
                 
+                // Đồng bộ lên UI
                 const qDiv = document.getElementById(`q-${q.stepId}`);
                 if(qDiv) {
-                    const ansArr = ansObj.value;
-                    if (Array.isArray(ansArr) && ansArr.length > 0 && typeof ansArr[0] === 'number') {
+                    const s3_ans = data.s3_answer;
+                    if (q.type === "choice") {
                         const sel = qDiv.querySelector(`select[name="q_${q.stepId}"]`);
-                        if (sel) sel.value = ansArr[0];
-                    } else if (Array.isArray(ansArr) && (ansArr[0] === "true" || ansArr[0] === "false")) {
-                        ansArr.forEach((val, idx) => {
+                        if (sel && s3_ans.optionId.length > 0) sel.value = s3_ans.optionId[0];
+                    } else if (q.type === "true_false") {
+                        s3_ans.optionText.forEach((val, idx) => {
                             const sel = qDiv.querySelector(`select[name="q_${q.stepId}_${idx}"]`);
                             if (sel) sel.value = val;
                         });
-                    } else if (Array.isArray(ansArr) && ansArr.length > 0) {
+                    } else if (q.type === "text") {
                         const txt = qDiv.querySelector(`#text_${q.stepId}`);
-                        if (txt) txt.value = ansArr[0];
+                        if (txt && s3_ans.optionText.length > 0) txt.value = s3_ans.optionText[0];
                     }
                 }
             } else {
@@ -271,20 +260,20 @@ async function submitAnswers() {
     let s3Answers = [];
     currentQuestions.forEach(q => {
         const stepId = q.stepId;
-        if (q.typeAnswer === 1) {
+        if (q.type === "true_false") {
             const opts = q.options.map((_, i) => {
                 const sel = document.querySelector(`select[name="q_${stepId}_${i}"]`);
-                return sel ? sel.value : "false"; // value is "true" or "false"
+                return sel ? sel.value : "false";
             });
             s3Answers.push({ stepId: stepId, optionId: [], optionText: opts });
-        } else if (q.typeAnswer === 3 || q.typeAnswer === 5) {
-            const txt = document.getElementById(`text_${stepId}`).value || "1";
+        } else if (q.type === "text") {
+            const txt = document.getElementById(`text_${stepId}`).value || "0";
             s3Answers.push({ stepId: stepId, optionId: [], optionText: [txt] });
         } else {
             const sel = document.querySelector(`select[name="q_${stepId}"]`);
-            let chosenOptId = q.options[0].idOption;
+            let chosenOptId = q.options[0].idOption; // Mặc định nếu không chọn
             if (sel && sel.value !== "") {
-                chosenOptId = sel.value; // SỬA LỖI: Không ép kiểu parseInt, giữ nguyên gốc
+                chosenOptId = Number(sel.value); // Đảm bảo đúng kiểu dữ liệu
             }
             s3Answers.push({ stepId: stepId, optionId: [chosenOptId], optionText: [] });
         }

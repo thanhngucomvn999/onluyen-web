@@ -1,7 +1,7 @@
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import requests, base64, json, re, time
 
 app = FastAPI()
@@ -16,16 +16,24 @@ app.add_middleware(
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36"
 
-def clean_text_for_ai(html: str) -> str:
-    if not html: return ""
-    html = re.sub(r'<img[^>]*>', ' [Hình ảnh] ', html, flags=re.IGNORECASE)
-    html = re.sub(r'<br\s*/?>', '\n', html, flags=re.IGNORECASE)
-    html = re.sub(r'</p>', '\n', html, flags=re.IGNORECASE)
-    text = re.sub(r'<[^>]+>', ' ', html)
-    text = text.replace('&nbsp;', ' ').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&').replace('&quot;', '"').replace('&#39;', "'")
-    text = re.sub(r'[ \t]+', ' ', text)
-    text = re.sub(r'\n\s*\n', '\n', text)
-    return text.strip()
+# --- HÀM XỬ LÝ HTML GỐC ---
+def clean_html(raw_html: str) -> str:
+    if not raw_html:
+        return ""
+    # Với môi trường Web, ta không lưu file tạm mà chỉ thay thế bằng text
+    raw_html = re.sub(r'<img[^>]+src=["\']([^"\']+)["\'][^>]*>', ' [Hình ảnh] ', raw_html, flags=re.IGNORECASE)
+    raw_html = re.sub(r'<br\s*/?>', '\n', raw_html, flags=re.IGNORECASE)
+    raw_html = re.sub(r'</p>', '\n', raw_html, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", raw_html)
+    text = re.sub(r"&nbsp;", " ", text)
+    text = re.sub(r"&lt;", "<", text)
+    text = re.sub(r"&gt;", ">", text)
+    text = re.sub(r"&amp;", "&", text)
+    text = re.sub(r"&quot;", '"', text)
+    text = re.sub(r"&#39;|&apos;", "'", text)
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+    lines = [line for line in lines if line]
+    return "\n".join(lines)
 
 class OnluyenClient:
     LOGIN_URL = "https://oauth.onluyen.vn/api/account/login"
@@ -88,9 +96,77 @@ class OnluyenClient:
         return []
 
     def get_test_data(self, assign_id):
-        self.session.post(f"{self.BASE_API}/school-online/assignment/start/{assign_id}", json={}, timeout=15)
+        url_start = f"{self.BASE_API}/school-online/assignment/start/{assign_id}"
+        self.session.post(url_start, json={}, timeout=15)
         res = self.session.get(f"{self.BASE_API}/school-online/assignment/doing/{assign_id}", timeout=20)
-        return res.json().get("data") if res.status_code == 200 else None
+        if res.status_code == 200:
+            return res.json().get("data")
+        res_detail = self.session.get(f"{self.BASE_API}/school-online/assignment/detail/{assign_id}", timeout=20)
+        if res_detail.status_code == 200:
+            return res_detail.json().get("data")
+        return None
+
+    # --- HÀM UPLOAD S3 GỐC ---
+    def upload_to_s3(self, put_url, s3_answers):
+        headers = {
+            "Content-Type": "application/json",
+            "Origin": "https://app.onluyen.vn",
+            "Referer": "https://app.onluyen.vn/"
+        }
+        try:
+            res = requests.put(put_url, data=json.dumps(s3_answers, ensure_ascii=False), headers=headers, timeout=20)
+            return res.status_code == 200, res.text
+        except Exception as e:
+            return False, str(e)
+
+    def submit(self, assign_id):
+        url = f"{self.BASE_API}/school-online/assignment/submit/{assign_id}"
+        res = self.session.post(url, json={}, timeout=20)
+        if res.status_code == 200:
+            return res.json()
+        return {"success": False, "message": f"HTTP {res.status_code}: {res.text}"}
+
+# --- HÀM PARSE CÂU HỎI GỐC ---
+def parse_raw_questions(raw_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    questions = []
+    for idx, item in enumerate(raw_list):
+        std = item.get("dataStandard", {})
+        if not std: std = item
+        
+        # Xử lý cả trường hợp vi và en (Web fallback)
+        vi = std.get("languagesData", {}).get("vi", {})
+        if not vi:
+            lang_dict = std.get("languagesData", {})
+            vi = lang_dict.get("en") or (list(lang_dict.values())[0] if lang_dict else {})
+            
+        step_id = std.get("stepId") or item.get("stepId") or idx
+        ta = std.get("typeAnswer") or item.get("typeAnswer") or 0
+        q_text = clean_html(vi.get("content", ""))
+
+        if ta == 1:
+            q_type = "true_false"
+        elif ta in (3, 5):
+            q_type = "text"
+        else:
+            q_type = "choice"
+
+        options = []
+        raw_opts = std.get("options", []) or vi.get("options", [])
+        for opt in raw_opts:
+            options.append({
+                "idOption": opt.get("idOption", 0),
+                "text": clean_html(opt.get("content", ""))
+            })
+
+        questions.append({
+            "index": idx + 1,
+            "stepId": step_id,
+            "type": q_type,
+            "typeAnswer": ta,
+            "content": q_text,
+            "options": options
+        })
+    return questions
 
 class LoginReq(BaseModel):
     username: str
@@ -101,11 +177,9 @@ class GetQuestionsReq(BaseModel):
     assign_id: str
 
 class SolveReq(BaseModel):
-    token: str
     api_key: str
     model: str
-    questions: List[Dict[str, Any]]
-    delay_per_question: float
+    question: Dict[str, Any] # Chỉ giải 1 câu để log realtime
 
 class SubmitReq(BaseModel):
     token: str
@@ -116,31 +190,44 @@ class SubmitReq(BaseModel):
     submit_mode: str
     wait_minutes: int
 
+# --- AI SOLVER GỐC ---
 class GeminiSolver:
     def __init__(self, api_key, model="gemini-3.8-flash"):
         self.api_key = api_key
         self.model = model
-        
-    def call(self, prompt):
+
+    def _call(self, prompt: str) -> str:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
-        payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256}}
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 256}
+        }
         try:
             res = requests.post(endpoint, json=payload, timeout=25)
             if res.status_code == 200:
-                return res.json().get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
-            else:
-                print(f"\n[LỖI GOOGLE API] Mã {res.status_code}: {res.text}\n")
-        except Exception as e: 
-            print(f"\n[LỖI KẾT NỐI AI] {e}\n")
+                data = res.json()
+                candidates = data.get("candidates", [])
+                if candidates:
+                    parts = candidates[0].get("content", {}).get("parts", [])
+                    if parts:
+                        return parts[0].get("text", "").strip()
+        except Exception:
+            pass
         return ""
 
-    def solve_choice(self, question, options):
-        prompt = f"Câu hỏi: {question}\nCác lựa chọn:\n" + "\n".join(options) + "\nChỉ trả lời DUY NHẤT một chữ cái (A, B, C, D)."
-        raw = self.call(prompt).upper()
-        match = re.search(r"\b([A-D])\b", raw)
-        return match.group(1) if match else "A"
+    def solve_choice(self, question: str, options: List[str]) -> str:
+        prompt = (
+            f"Bạn là chuyên gia giải bài tập. Hãy trả lời câu hỏi trắc nghiệm sau.\n"
+            f"Câu hỏi: {question}\n"
+            f"Các lựa chọn:\n" + "\n".join(options) + "\n\n"
+            f"Chỉ trả lời DUY NHẤT một chữ cái phương án đúng nhất (ví dụ: A, B, C hoặc D). Không giải thích thêm."
+        )
+        raw = self._call(prompt)
+        match = re.search(r"\b([A-D])\b", raw.upper())
+        if match:
+            return match.group(1)
+        return "A"
 
-    # KHÔI PHỤC LOGIC GỐC: ĐÚNG/SAI
     def solve_true_false(self, question: str, statements: List[str]) -> List[str]:
         prompt = (
             f"Đánh giá tính Đúng hoặc Sai của từng ý sau dựa trên câu hỏi:\n"
@@ -149,7 +236,7 @@ class GeminiSolver:
             f"Trả về kết quả dưới dạng danh sách chữ cái Đ hoặc S cách nhau bởi dấu phẩy.\n"
             f"Ví dụ: Đ, S, Đ, S. Không viết gì thêm."
         )
-        raw = self.call(prompt)
+        raw = self._call(prompt)
         tokens = [t.strip().upper() for t in raw.replace(".", ",").split(",") if t.strip()]
         res = []
         for t in tokens:
@@ -161,17 +248,17 @@ class GeminiSolver:
             res.append("Đ")
         return res[:len(statements)]
 
-    # KHÔI PHỤC LOGIC GỐC: TỰ LUẬN
     def solve_text(self, question: str) -> str:
         prompt = (
             f"Hãy giải bài tập và đưa ra đáp số cuối cùng cho câu hỏi sau:\n"
             f"Câu hỏi: {question}\n"
             f"Chỉ trả về DUY NHẤT giá trị đáp số (số hoặc từ khóa ngắn gọn). Không giải thích."
         )
-        raw = self.call(prompt)
+        raw = self._call(prompt)
         lines = [l.strip() for l in raw.split("\n") if l.strip()]
         return lines[-1] if lines else "0"
 
+# --- API ENDPOINTS ---
 @app.post("/api/login")
 def api_login(req: LoginReq):
     client = OnluyenClient()
@@ -199,107 +286,67 @@ def api_get_questions(req: GetQuestionsReq):
     put_url = test_data.get("preSignedUrlAnswer", "")
     start_time = test_data.get("startTime", int(time.time()))
     
-    parsed_questions = []
-    for idx, item in enumerate(questions_raw):
-        std = item.get("dataStandard", {})
-        if not std: std = item
-        
-        step_id = std.get("stepId") or item.get("stepId") or idx
-        ta = std.get("typeAnswer") or item.get("typeAnswer") or 0
-        
-        content = std.get("content") or ""
-        if not content:
-            lang_dict = std.get("languagesData", {})
-            vi = lang_dict.get("vi") or lang_dict.get("en") or (list(lang_dict.values())[0] if lang_dict else {})
-            content = vi.get("content", "")
-        
-        options = []
-        raw_opts = std.get("options", [])
-        if not raw_opts:
-            lang_dict = std.get("languagesData", {})
-            vi = lang_dict.get("vi") or lang_dict.get("en") or {}
-            raw_opts = vi.get("options", [])
-
-        for i, opt in enumerate(raw_opts):
-            options.append({
-                "idOption": opt.get("idOption", i),
-                "content": opt.get("content") or opt.get("text") or "",
-                "userSelected": opt.get("userSelected", False)
-            })
-
-        parsed_questions.append({
-            "stepId": step_id,
-            "typeAnswer": ta,
-            "content": content,
-            "options": options
-        })
+    # Sử dụng hàm parse gốc
+    parsed_questions = parse_raw_questions(questions_raw)
         
     return {"questions": parsed_questions, "put_url": put_url, "start_time": start_time}
 
 @app.post("/api/solve")
 def api_solve(req: SolveReq):
     solver = GeminiSolver(req.api_key, req.model)
-    results = {}
+    q = req.question
     
-    for q in req.questions:
-        step_id = q["stepId"]
-        ta = q["typeAnswer"]
-        clean_content = clean_text_for_ai(q["content"])
-        
-        if ta in (3, 5):
-            # Tự luận
-            ans_text = solver.solve_text(clean_content)
-            results[step_id] = {"value": ans_text, "display": ans_text}
-            
-        elif ta == 1:
-            # Đúng sai
-            stmts = [clean_text_for_ai(o["content"]) for o in q["options"]]
-            tf_list = solver.solve_true_false(clean_content, stmts)
-            opt_texts = ["true" if v == "Đ" else "false" for v in tf_list]
-            display_str = ", ".join(tf_list)
-            results[step_id] = {"value": opt_texts, "display": display_str}
-            
+    q_type = q["type"]
+    step_id = q["stepId"]
+    content = q["content"]
+    
+    if q_type == "choice":
+        opts_text = [f"{chr(65+i)}. {opt['text']}" for i, opt in enumerate(q["options"])]
+        ans_letter = solver.solve_choice(content, opts_text)
+        letter_idx = ord(ans_letter.upper()) - 65
+        if 0 <= letter_idx < len(q["options"]):
+            chosen_opt_id = q["options"][letter_idx]["idOption"]
         else:
-            # Trắc nghiệm
-            opts = [f"{chr(65+i)}. {clean_text_for_ai(o['content'])}" for i, o in enumerate(q["options"])]
-            ans_letter = solver.solve_choice(clean_content, opts)
-            letter_idx = ord(ans_letter) - 65
-            
-            if 0 <= letter_idx < len(q["options"]):
-                chosen_opt = q["options"][letter_idx]
-                chosen_opt_id = chosen_opt["idOption"]
-                chosen_opt_text = clean_text_for_ai(chosen_opt["content"])
-                display_str = f"{ans_letter}. {chosen_opt_text}"
-            else:
-                chosen_opt_id = q["options"][0]["idOption"]
-                display_str = f"A. {clean_text_for_ai(q['options'][0]['content'])}"
-                
-            results[step_id] = {"value": [chosen_opt_id], "display": display_str}
-            
-        time.sleep(req.delay_per_question)
+            chosen_opt_id = q["options"][0]["idOption"]
+
+        s3_answer = {
+            "stepId": step_id,
+            "optionId": [chosen_opt_id],
+            "optionText": []
+        }
+        display = f"{ans_letter}. {q['options'][letter_idx]['text'] if 0 <= letter_idx < len(q['options']) else q['options'][0]['text']}"
+
+    elif q_type == "true_false":
+        stmts = [opt["text"] for opt in q["options"]]
+        tf_list = solver.solve_true_false(content, stmts)
+        opt_texts = ["true" if v == "Đ" else "false" for v in tf_list]
+        s3_answer = {
+            "stepId": step_id,
+            "optionId": [],
+            "optionText": opt_texts
+        }
+        display = ", ".join(tf_list)
+
+    else:
+        text_ans = solver.solve_text(content)
+        s3_answer = {
+            "stepId": step_id,
+            "optionId": [],
+            "optionText": [text_ans]
+        }
+        display = text_ans
         
-    return {"answers": results}
+    return {"display": display, "s3_answer": s3_answer}
 
 @app.post("/api/submit")
 def api_submit(req: SubmitReq):
     client = OnluyenClient()
     client.session.headers.update({"authorization": f"Bearer {req.token}"})
     
-    # KHÔI PHỤC CHÍNH XÁC HỆ THỐNG GỬI S3 GỐC
-    headers = {
-        "Content-Type": "application/json",
-        "Origin": "https://app.onluyen.vn",
-        "Referer": "https://app.onluyen.vn/"
-    }
-    
-    try:
-        res_s3 = requests.put(req.put_url, data=json.dumps(req.s3_answers, ensure_ascii=False), headers=headers, timeout=20)
-        if res_s3.status_code != 200:
-            print(f"\n[S3 UPLOAD FAILED] Mã lỗi: {res_s3.status_code} - Phản hồi: {res_s3.text}\n")
-            raise HTTPException(status_code=500, detail=f"Lỗi upload lên S3: {res_s3.text}")
-    except Exception as e:
-        print(f"\n[S3 EXCEPTION] {str(e)}\n")
-        raise HTTPException(status_code=500, detail=f"Lỗi kết nối S3: {str(e)}")
+    # Upload S3 gốc
+    saved, msg = client.upload_to_s3(req.put_url, req.s3_answers)
+    if not saved:
+        raise HTTPException(status_code=500, detail=f"Lỗi upload S3: {msg}")
 
     if req.submit_mode == "3": 
         return {"message": "Đã lưu đáp án thành công, KHÔNG nộp bài."}
