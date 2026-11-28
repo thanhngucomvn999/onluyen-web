@@ -3,6 +3,9 @@
 const BACKEND_URL = "https://onluyen-web.onrender.com";
 const REQ_TIMEOUT_MS = 45000;
 const IDLE_LOGOUT_MS = 30 * 60 * 1000;
+const DEFAULT_MODEL = "gemini-3.8-flash";
+const DEAD_MODELS = new Set(["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash", "gemini-1.5-pro",
+    "gemini-1.5-flash-8b", "gemini-3-pro-preview", "gemini-3.1-flash-lite-preview"]);
 
 let authToken = "";
 let currentAssignId = "";
@@ -150,7 +153,9 @@ window.addEventListener("DOMContentLoaded", () => {
 
     $("solverType").value = loadCfg("solver_type", "gemini");
     $("apiKey").value = loadSecret("gemini_key");
-    $("model").value = loadCfg("gemini_model", "gemini-2.0-flash");
+    let savedModel = (loadCfg("gemini_model", DEFAULT_MODEL) || "").trim();
+    if (!savedModel || DEAD_MODELS.has(savedModel.toLowerCase())) { savedModel = DEFAULT_MODEL; saveCfg("gemini_model", savedModel); }
+    $("model").value = savedModel;
     $("pacingMode").value = loadCfg("pacing_mode", "1");
     $("totalMinutes").value = loadCfg("total_minutes", "10");
     $("secPerQ").value = loadCfg("sec_per_q", "15");
@@ -526,7 +531,8 @@ function slimQuestion(q) {
 async function runAI() {
     const solverType = $("solverType").value;
     const apiKey = $("apiKey").value;
-    const model = $("model").value;
+    let model = ($("model").value || "").trim();
+    if (!model || DEAD_MODELS.has(model.toLowerCase())) { model = DEFAULT_MODEL; $("model").value = model; }
     const pacingMode = $("pacingMode").value;
     const totalMinutes = parseFloat($("totalMinutes").value) || 10;
     const secPerQ = parseFloat($("secPerQ").value) || 15;

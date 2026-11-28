@@ -10,6 +10,7 @@ from typing import List, Dict, Any, Optional
 import requests, base64, json, re, time, urllib.parse, asyncio
 import os, hashlib
 import guard
+import gemini_models
 from questions import clean_html, parse_raw_questions, build_payload
 
 app = FastAPI()
@@ -204,7 +205,7 @@ class JevClassifierSolver(BaseSolver):
         return "1"
 
 class GeminiSolver(BaseSolver):
-    def __init__(self, api_key: str, model: str = "gemini-2.0-flash"):
+    def __init__(self, api_key: str, model: str = gemini_models.DEFAULT_MODEL):
         self.api_key = api_key
         self.model = model
         self.genai_client = None
@@ -227,7 +228,7 @@ class GeminiSolver(BaseSolver):
                 if response and response.text:
                     return response.text.strip()
             except Exception:
-                fallback_chain = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+                fallback_chain = gemini_models.FALLBACKS
                 for next_model in fallback_chain:
                     if next_model != self.model:
                         try:
@@ -312,7 +313,7 @@ class GetQuestionsReq(BaseModel):
 class SolveReq(BaseModel):
     solver_type: str = "gemini"
     api_key: str = ""
-    model: str = "gemini-2.0-flash"
+    model: str = gemini_models.DEFAULT_MODEL
     question: Dict[str, Any]
 
 class SubmitReq(BaseModel):
@@ -386,7 +387,7 @@ def api_solve(req: SolveReq, authorization: Optional[str] = Header(None)):
     if req.solver_type == "jev":
         solver: BaseSolver = JevClassifierSolver()
     else:
-        solver = GeminiSolver(req.api_key, req.model)
+        solver = GeminiSolver(req.api_key, gemini_models.normalize(req.model))
 
     q = req.question
     q_type = q["type"]
