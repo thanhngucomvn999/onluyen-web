@@ -15,7 +15,7 @@ window.addEventListener('DOMContentLoaded', () => {
     if (u) document.getElementById('username').value = u;
     if (p) document.getElementById('password').value = p;
 
-    // Load Config đã lưu
+    // Load Config
     document.getElementById('solverType').value   = loadCfg('solver_type', 'gemini');
     document.getElementById('apiKey').value       = loadCfg('gemini_key', '');
     document.getElementById('model').value        = loadCfg('gemini_model', 'gemini-3.8-flash');
@@ -34,7 +34,7 @@ window.addEventListener('DOMContentLoaded', () => {
     document.getElementById('submitMode').addEventListener('change', updateSubmitUI);
     document.getElementById('model').addEventListener('change', () => saveCfg('gemini_model', document.getElementById('model').value));
 
-    // KIỂM TRA SESSION ĐĂNG NHẬP
+    // KIỂM TRA SESSION
     const savedToken = localStorage.getItem('onluyen_token');
     if (savedToken) {
         authToken = savedToken;
@@ -100,7 +100,6 @@ async function handleLogin() {
         const data = await res.json();
         if (res.ok && data.token) {
             authToken = data.token;
-            // Lưu Session
             localStorage.setItem('onluyen_token', data.token);
             localStorage.setItem('onluyen_display_name', data.display_name || "Học sinh");
             localStorage.setItem('onluyen_user', u);
@@ -128,7 +127,7 @@ async function loadAssignments(status = 'todo') {
     if (activeTab) activeTab.classList.add('active');
 
     const grid = document.getElementById('assignment-grid');
-    grid.innerHTML = "<p>Đang tải...</p>";
+    grid.innerHTML = "<p style='color:#94a3b8; padding: 20px;'>Đang tải...</p>";
 
     try {
         const res = await fetch(`${BACKEND_URL}/api/assignments?token=${authToken}&status=${status}`);
@@ -142,10 +141,11 @@ async function loadAssignments(status = 'todo') {
         grid.innerHTML = "";
 
         if (!assignments.length) {
-            grid.innerHTML = `<p>${status === 'todo' ? 'Không có bài tập nào chưa làm.' : 'Chưa có bài tập nào đã nộp.'}</p>`;
+            grid.innerHTML = `<p style='color:#94a3b8; padding: 20px;'>${status === 'todo' ? 'Không có bài tập nào chưa làm.' : 'Chưa có bài tập nào đã nộp.'}</p>`;
             return;
         }
 
+        const fragment = document.createDocumentFragment();
         assignments.forEach(a => {
             const card = document.createElement('div');
             card.className = 'assignment-card';
@@ -158,10 +158,11 @@ async function loadAssignments(status = 'todo') {
                 ${scoreHtml}
             `;
             if (status === 'todo') card.onclick = () => openWorkspace(a);
-            grid.appendChild(card);
+            fragment.appendChild(card);
         });
+        grid.appendChild(fragment);
     } catch (e) {
-        grid.innerHTML = "<p style='color:red'>Lỗi tải danh sách bài!</p>";
+        grid.innerHTML = "<p style='color:red; padding: 20px;'>Lỗi tải danh sách bài!</p>";
     }
 }
 
@@ -176,11 +177,21 @@ function backToDashboard() {
     loadAssignments(currentStatusFilter); 
 }
 
+// TỐI ƯU: Hàm mở Workspace mượt mà, chống lag
 async function openWorkspace(assignment) {
     currentAssignId = assignment.assignId;
     document.getElementById('workspace-title').innerText = assignment.name;
     document.getElementById('ai-logs').innerHTML = '<div class="text-muted">> Hệ thống sẵn sàng...</div>';
-    document.getElementById('questions-list').innerHTML = '<div style="text-align:center; padding:50px;">Đang tải câu hỏi...</div>';
+    
+    const qList = document.getElementById('questions-list');
+    qList.innerHTML = `
+        <div style="text-align:center; padding:50px; color:#6366f1;">
+            <div class="spinner" style="border: 4px solid rgba(99, 102, 241, 0.2); border-left-color: #6366f1; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; margin: 0 auto 20px;"></div>
+            Đang tải câu hỏi (tối ưu hóa)...
+        </div>
+        <style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>
+    `;
+    
     if (window.innerWidth <= 768) switchMobileTab('questions');
     showView('view-workspace');
 
@@ -194,24 +205,29 @@ async function openWorkspace(assignment) {
             currentQuestions = data.questions;
             currentPutUrl = data.put_url;
             currentStartTime = data.start_time;
-            renderQuestions();
+            // Delay 1 chút để UI mượt mà trước khi render câu hỏi nặng
+            setTimeout(() => renderQuestions(), 50);
         } else {
-            document.getElementById('questions-list').innerHTML = `<div style="color:red; text-align:center;">Lỗi: ${data.detail}</div>`;
+            qList.innerHTML = `<div style="color:#ef4444; text-align:center; padding:20px;">Lỗi: ${data.detail}</div>`;
         }
     } catch (e) {
-        document.getElementById('questions-list').innerHTML = `<div style="color:red; text-align:center;">Lỗi kết nối!</div>`;
+        qList.innerHTML = `<div style="color:#ef4444; text-align:center; padding:20px;">Lỗi kết nối Server!</div>`;
     }
 }
 
+// TỐI ƯU: Render bằng DocumentFragment (Siêu tốc độ)
 function renderQuestions() {
     const list = document.getElementById('questions-list');
     list.innerHTML = "";
+    const fragment = document.createDocumentFragment();
 
     currentQuestions.forEach((q, index) => {
         const div = document.createElement('div');
         div.className = 'question-item';
         div.id = `q-${q.stepId}`;
-
+        div.style.opacity = '0';
+        div.style.transition = 'opacity 0.3s ease';
+        
         const typeName = q.type === "true_false" ? "Đúng/Sai" : (q.type === "text") ? "Tự luận" : "Trắc nghiệm";
 
         let optionsHtml = "";
@@ -244,7 +260,14 @@ function renderQuestions() {
             <div class="q-content">${q.content}</div>
             <div class="options-container">${optionsHtml}</div>
         `;
-        list.appendChild(div);
+        fragment.appendChild(div);
+    });
+
+    list.appendChild(fragment);
+
+    // Kích hoạt fade-in
+    requestAnimationFrame(() => {
+        document.querySelectorAll('.question-item').forEach(el => el.style.opacity = '1');
     });
 
     if (window.renderMathInElement) {
@@ -268,59 +291,40 @@ async function runAI() {
     const totalMinutes = parseFloat(document.getElementById('totalMinutes').value) || 10;
     const secPerQ = parseFloat(document.getElementById('secPerQ').value) || 15;
 
-    if (solverType === 'gemini' && !apiKey) {
-        return alert("Vui lòng nhập Gemini API Key!");
-    }
-    if (!currentQuestions.length) {
-        return alert("Chưa có câu hỏi nào!");
-    }
+    if (solverType === 'gemini' && !apiKey) return alert("Vui lòng nhập Gemini API Key!");
+    if (!currentQuestions.length) return alert("Chưa có câu hỏi nào!");
 
-    saveCfg('gemini_key', apiKey);
-    saveCfg('gemini_model', model);
-    saveCfg('total_minutes', totalMinutes);
-    saveCfg('sec_per_q', secPerQ);
+    saveCfg('gemini_key', apiKey); saveCfg('gemini_model', model);
+    saveCfg('total_minutes', totalMinutes); saveCfg('sec_per_q', secPerQ);
 
     let delayPerQuestion = 0;
-    if (pacingMode === '2') {
-        delayPerQuestion = Math.max(0.5, (totalMinutes * 60) / currentQuestions.length);
-    } else if (pacingMode === '3') {
-        delayPerQuestion = secPerQ;
-    }
+    if (pacingMode === '2') delayPerQuestion = Math.max(0.5, (totalMinutes * 60) / currentQuestions.length);
+    else if (pacingMode === '3') delayPerQuestion = secPerQ;
 
     const btn = document.getElementById('btn-run-ai');
     btn.disabled = true; btn.innerText = "Đang giải...";
     document.getElementById('ai-logs').innerHTML = "";
 
-    const solverName = solverType === 'gemini' ? `Gemini (${model})` : "Jev Classifier (classifier.dev)";
+    const solverName = solverType === 'gemini' ? `Gemini (${model})` : "Jev Classifier";
     logAI(`Solver: ${solverName}`);
-    logAI(`Pacing: ${pacingMode === '1' ? 'Tối đa' : pacingMode === '2' ? `Chia đều ${totalMinutes} phút (≈${delayPerQuestion.toFixed(1)}s/câu)` : `Cố định ${secPerQ}s/câu`}`);
     logAI("Bắt đầu quá trình giải...");
 
     const tStart = Date.now();
     for (let i = 0; i < currentQuestions.length; i++) {
         const q = currentQuestions[i];
         const tQuestion = Date.now();
-
         logAI(`Đang giải câu ${i + 1}/${currentQuestions.length} (${q.type})...`);
 
         try {
             const res = await fetch(`${BACKEND_URL}/api/solve`, {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    solver_type: solverType,
-                    api_key: apiKey,
-                    model: model,
-                    question: q
-                })
+                body: JSON.stringify({ solver_type: solverType, api_key: apiKey, model: model, question: q })
             });
 
             if (res.ok) {
                 const data = await res.json();
-
                 const logs = document.getElementById('ai-logs');
-                if (logs.lastChild && logs.lastChild.textContent.includes("Đang giải")) {
-                    logs.removeChild(logs.lastChild);
-                }
+                if (logs.lastChild && logs.lastChild.textContent.includes("Đang giải")) logs.removeChild(logs.lastChild);
 
                 logAI(`Câu ${i + 1}: AI chọn ${data.display}`);
 
@@ -342,29 +346,22 @@ async function runAI() {
                 }
             } else {
                 let errMsg = `HTTP ${res.status}`;
-                try {
-                    const errData = await res.json();
-                    errMsg = errData.detail || errMsg;
-                } catch (e) {
-                    const text = await res.text();
-                    errMsg = text.substring(0, 100);
-                }
+                try { const errData = await res.json(); errMsg = errData.detail || errMsg; } catch (e) {}
                 logAI(`Lỗi giải câu ${i + 1}: ${errMsg}`, true);
             }
         } catch (e) {
-            logAI(`Lỗi kết nối câu ${i + 1}: ${e.message}`, true);
+            logAI(`Lỗi kết nối câu ${i + 1}`, true);
         }
 
         const spent = (Date.now() - tQuestion) / 1000;
         if (delayPerQuestion > spent) {
             const waitMs = (delayPerQuestion - spent) * 1000;
-            logAI(`⏳ Chờ ${(waitMs / 1000).toFixed(1)}s (pacing)...`);
+            logAI(`⏳ Chờ ${(waitMs / 1000).toFixed(1)}s...`);
             await new Promise(r => setTimeout(r, waitMs));
         }
     }
 
-    const totalSec = ((Date.now() - tStart) / 1000).toFixed(1);
-    logAI(`✅ Hoàn thành ${currentQuestions.length} câu trong ${totalSec}s!`);
+    logAI(`✅ Hoàn thành ${currentQuestions.length} câu trong ${((Date.now() - tStart) / 1000).toFixed(1)}s!`);
     btn.disabled = false; btn.innerText = "⚡ Chạy AI giải bài";
 }
 
@@ -402,27 +399,20 @@ async function submitAnswers() {
         const res = await fetch(`${BACKEND_URL}/api/submit`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-                token: authToken,
-                assign_id: currentAssignId,
-                put_url: currentPutUrl,
-                start_time: currentStartTime,
-                s3_answers: s3Answers,
-                submit_mode: mode,
-                wait_minutes: waitMins
+                token: authToken, assign_id: currentAssignId,
+                put_url: currentPutUrl, start_time: currentStartTime,
+                s3_answers: s3Answers, submit_mode: mode, wait_minutes: waitMins
             })
         });
         const data = await res.json();
         if (res.ok) {
-            logAI("🎉 " + data.message);
-            alert(data.message);
+            logAI("🎉 " + data.message); alert(data.message);
             backToDashboard();
         } else {
-            logAI("Lỗi nộp bài: " + data.detail, true);
-            alert("Lỗi nộp bài: " + data.detail);
+            logAI("Lỗi nộp bài: " + data.detail, true); alert("Lỗi nộp bài: " + data.detail);
         }
     } catch (e) {
-        logAI("Lỗi kết nối khi nộp bài!", true);
-        alert("Lỗi kết nối khi nộp bài!");
+        logAI("Lỗi kết nối khi nộp bài!", true); alert("Lỗi kết nối khi nộp bài!");
     } finally {
         btn.innerText = "Nộp bài ngay"; btn.disabled = false;
     }
