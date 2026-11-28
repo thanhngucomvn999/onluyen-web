@@ -241,7 +241,7 @@ class JevClassifierSolver(BaseSolver):
         return "1"
 
 class GeminiSolver(BaseSolver):
-    def __init__(self, api_key: str, model: str = "gemini-2.0-flash"):
+    def __init__(self, api_key: str, model: str = "gemini-3.8-flash"):
         self.api_key = api_key
         self.model = model
         self.genai_client = None
@@ -264,7 +264,7 @@ class GeminiSolver(BaseSolver):
                 if response and response.text:
                     return response.text.strip()
             except Exception:
-                fallback_chain = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+                fallback_chain = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
                 for next_model in fallback_chain:
                     if next_model != self.model:
                         try:
@@ -350,7 +350,7 @@ class GetQuestionsReq(BaseModel):
 class SolveReq(BaseModel):
     solver_type: str = "gemini"
     api_key: str = ""
-    model: str = "gemini-2.0-flash"
+    model: str = "gemini-3.8-flash"
     question: Dict[str, Any]
 
 class SubmitReq(BaseModel):
@@ -391,41 +391,44 @@ def api_get_questions(req: GetQuestionsReq):
 
 @app.post("/api/solve")
 def api_solve(req: SolveReq):
-    if req.solver_type == "jev":
-        solver: BaseSolver = JevClassifierSolver()
-    else:
-        solver = GeminiSolver(req.api_key, req.model)
+    try:
+        if req.solver_type == "jev":
+            solver: BaseSolver = JevClassifierSolver()
+        else:
+            solver = GeminiSolver(req.api_key, req.model)
 
-    q = req.question
-    q_type = q["type"]
-    step_id = q["stepId"]
-    content = q["content"]
+        q = req.question
+        q_type = q["type"]
+        step_id = q["stepId"]
+        content = q["content"]
 
-    if q_type == "choice":
-        if not q.get("options"):
-            raise HTTPException(422, detail=f"Câu {step_id} thiếu đáp án")
-        opts_text = [f"{chr(65+i)}. {opt['text']}" for i, opt in enumerate(q["options"])]
-        ans_letter = solver.solve_choice(content, opts_text)
-        letter_idx = ord(ans_letter.upper()) - 65
-        if not (0 <= letter_idx < len(q["options"])):
-            letter_idx = 0
-        chosen_opt_id = q["options"][letter_idx]["idOption"]
-        s3_answer = {"stepId": step_id, "optionId": [chosen_opt_id], "optionText": []}
-        display = f"{ans_letter}. {q['options'][letter_idx]['text']}"
+        if q_type == "choice":
+            if not q.get("options"):
+                raise ValueError(f"Câu {step_id} thiếu đáp án")
+            opts_text = [f"{chr(65+i)}. {opt['text']}" for i, opt in enumerate(q["options"])]
+            ans_letter = solver.solve_choice(content, opts_text)
+            letter_idx = ord(ans_letter.upper()) - 65
+            if not (0 <= letter_idx < len(q["options"])):
+                letter_idx = 0
+            chosen_opt_id = q["options"][letter_idx]["idOption"]
+            s3_answer = {"stepId": step_id, "optionId": [chosen_opt_id], "optionText": []}
+            display = f"{ans_letter}. {q['options'][letter_idx]['text']}"
 
-    elif q_type == "true_false":
-        stmts = [opt["text"] for opt in q["options"]]
-        tf_list = solver.solve_true_false(content, stmts)
-        opt_texts = ["true" if v == "Đ" else "false" for v in tf_list]
-        s3_answer = {"stepId": step_id, "optionId": [], "optionText": opt_texts}
-        display = ", ".join(tf_list)
+        elif q_type == "true_false":
+            stmts = [opt["text"] for opt in q["options"]]
+            tf_list = solver.solve_true_false(content, stmts)
+            opt_texts = ["true" if v == "Đ" else "false" for v in tf_list]
+            s3_answer = {"stepId": step_id, "optionId": [], "optionText": opt_texts}
+            display = ", ".join(tf_list)
 
-    else:
-        text_ans = solver.solve_text(content)
-        s3_answer = {"stepId": step_id, "optionId": [], "optionText": [text_ans]}
-        display = text_ans
+        else:
+            text_ans = solver.solve_text(content)
+            s3_answer = {"stepId": step_id, "optionId": [], "optionText": [text_ans]}
+            display = text_ans
 
-    return {"display": display, "s3_answer": s3_answer, "solver": req.solver_type}
+        return {"display": display, "s3_answer": s3_answer, "solver": req.solver_type}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/submit")
 async def api_submit(req: SubmitReq):

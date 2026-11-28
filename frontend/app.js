@@ -15,9 +15,10 @@ window.addEventListener('DOMContentLoaded', () => {
     if (u) document.getElementById('username').value = u;
     if (p) document.getElementById('password').value = p;
 
+    // Load Config đã lưu
     document.getElementById('solverType').value   = loadCfg('solver_type', 'gemini');
     document.getElementById('apiKey').value       = loadCfg('gemini_key', '');
-    document.getElementById('model').value        = loadCfg('gemini_model', 'gemini-2.0-flash');
+    document.getElementById('model').value        = loadCfg('gemini_model', 'gemini-3.8-flash');
     document.getElementById('pacingMode').value   = loadCfg('pacing_mode', '1');
     document.getElementById('totalMinutes').value = loadCfg('total_minutes', '10');
     document.getElementById('secPerQ').value      = loadCfg('sec_per_q', '15');
@@ -31,6 +32,17 @@ window.addEventListener('DOMContentLoaded', () => {
     document.getElementById('solverType').addEventListener('change', updateSolverUI);
     document.getElementById('pacingMode').addEventListener('change', updatePacingUI);
     document.getElementById('submitMode').addEventListener('change', updateSubmitUI);
+    document.getElementById('model').addEventListener('change', () => saveCfg('gemini_model', document.getElementById('model').value));
+
+    // KIỂM TRA SESSION ĐĂNG NHẬP
+    const savedToken = localStorage.getItem('onluyen_token');
+    if (savedToken) {
+        authToken = savedToken;
+        const savedName = localStorage.getItem('onluyen_display_name') || "Học sinh";
+        document.getElementById('display-user').innerText = savedName;
+        showView('view-dashboard');
+        loadAssignments('todo');
+    }
 });
 
 function updateSolverUI() {
@@ -88,8 +100,12 @@ async function handleLogin() {
         const data = await res.json();
         if (res.ok && data.token) {
             authToken = data.token;
+            // Lưu Session
+            localStorage.setItem('onluyen_token', data.token);
+            localStorage.setItem('onluyen_display_name', data.display_name || "Học sinh");
             localStorage.setItem('onluyen_user', u);
             localStorage.setItem('onluyen_pass', p);
+
             document.getElementById('display-user').innerText = data.display_name || "Học sinh";
             showView('view-dashboard');
             loadAssignments('todo');
@@ -116,6 +132,12 @@ async function loadAssignments(status = 'todo') {
 
     try {
         const res = await fetch(`${BACKEND_URL}/api/assignments?token=${authToken}&status=${status}`);
+        
+        if (res.status === 401 || res.status === 403) {
+            logout();
+            return;
+        }
+
         const assignments = await res.json();
         grid.innerHTML = "";
 
@@ -143,8 +165,16 @@ async function loadAssignments(status = 'todo') {
     }
 }
 
-function logout() { authToken = ""; showView('view-login'); }
-function backToDashboard() { showView('view-dashboard'); loadAssignments(currentStatusFilter); }
+function logout() { 
+    authToken = ""; 
+    localStorage.removeItem('onluyen_token');
+    showView('view-login'); 
+}
+
+function backToDashboard() { 
+    showView('view-dashboard'); 
+    loadAssignments(currentStatusFilter); 
+}
 
 async function openWorkspace(assignment) {
     currentAssignId = assignment.assignId;
@@ -311,11 +341,18 @@ async function runAI() {
                     }
                 }
             } else {
-                const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-                logAI(`Lỗi giải câu ${i + 1}: ${err.detail || 'unknown'}`, true);
+                let errMsg = `HTTP ${res.status}`;
+                try {
+                    const errData = await res.json();
+                    errMsg = errData.detail || errMsg;
+                } catch (e) {
+                    const text = await res.text();
+                    errMsg = text.substring(0, 100);
+                }
+                logAI(`Lỗi giải câu ${i + 1}: ${errMsg}`, true);
             }
         } catch (e) {
-            logAI(`Lỗi kết nối câu ${i + 1}`, true);
+            logAI(`Lỗi kết nối câu ${i + 1}: ${e.message}`, true);
         }
 
         const spent = (Date.now() - tQuestion) / 1000;
