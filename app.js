@@ -6,6 +6,8 @@ const IDLE_LOGOUT_MS = 30 * 60 * 1000;
 
 let authToken = "";
 let currentAssignId = "";
+let currentAssignment = null;
+let backendOutdated = false;
 let currentQuestions = [];
 let currentPutUrl = "";
 let currentStartTime = 0;
@@ -14,6 +16,8 @@ let qDivs = new Map();
 let lastActive = Date.now();
 let loadSeq = 0;
 let busy = false;
+let lastHttpStatus = 0;
+function lastStatus() { return lastHttpStatus; }
 
 const $ = (id) => document.getElementById(id);
 
@@ -115,6 +119,7 @@ async function api(path, { method = "GET", body, auth = true, timeout = REQ_TIME
         let data = null;
         try { data = await res.json(); } catch (e) { data = null; }
         if (res.status === 401 && auth) forceLogout("Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.");
+        lastHttpStatus = res.status;
         return { ok: res.ok, status: res.status, data };
     } finally {
         clearTimeout(killer);
@@ -123,6 +128,19 @@ async function api(path, { method = "GET", body, auth = true, timeout = REQ_TIME
 }
 function errText(data, fallback) {
     return data && typeof data.detail === "string" ? data.detail : fallback;
+}
+// Giải thích lỗi theo nguyên nhân thật thay vì một câu chung chung
+function describeFailure(status, data, err) {
+    if (backendOutdated) return "Backend đang chạy phiên bản cũ. Hãy deploy lại backend/main.py cùng questions.py và guard.py.";
+    if (err) {
+        if (err.name === "AbortError") return "Server phản hồi quá lâu (có thể đang khởi động). Bấm Thử lại.";
+        return "Không kết nối được server. Có thể server đang tắt/khởi động lại, hoặc CORS chặn (kiểm tra ALLOWED_ORIGINS trên Render). Thử mở " + BACKEND_URL + "/api/health";
+    }
+    if (status === 404 || status === 405 || status === 422) {
+        return "Backend đang chạy phiên bản cũ (HTTP " + status + "). Hãy deploy lại backend/main.py cùng questions.py và guard.py.";
+    }
+    if (status >= 500) return "Server lỗi (HTTP " + status + "): " + errText(data, "xem log trên Render.");
+    return errText(data, "Lỗi không xác định (HTTP " + status + ").");
 }
 
 /* ---------- khởi động ---------- */
@@ -160,7 +178,10 @@ window.addEventListener("DOMContentLoaded", () => {
     }, 60000);
 
     // đánh thức server (Render free ngủ khi nhàn rỗi) để lần đăng nhập đầu không bị treo
-    fetch(BACKEND_URL + "/api/health", { cache: "no-store", referrerPolicy: "no-referrer" }).catch(() => {});
+    fetch(BACKEND_URL + "/api/health", { cache: "no-store", referrerPolicy: "no-referrer" })
+        .then((r) => r.json())
+        .then((d) => { backendOutdated = !(d && d.v >= 2); })
+        .catch(() => {});
 
     authToken = loadSecret("token");
     if (authToken) {
@@ -283,9 +304,7 @@ async function loadAssignments(status = "todo") {
         if (!authToken) return;
         grid.textContent = "";
         if (!ok || !Array.isArray(data)) {
-            const p = document.createElement("p");
-            p.style.color = "red"; p.textContent = errText(data, "Lỗi tải danh sách bài!");
-            return void grid.appendChild(p);
+            return void showGridError(grid, describeFailure(ok ? 200 : lastStatus(data), data, null), status);
         }
         if (!data.length) {
             const p = document.createElement("p");
@@ -310,16 +329,23 @@ async function loadAssignments(status = "todo") {
         });
         grid.appendChild(frag);
     } catch (e) {
-        grid.textContent = "";
-        const p = document.createElement("p");
-        p.style.color = "red"; p.textContent = "Lỗi tải danh sách bài!";
-        grid.appendChild(p);
+        showGridError(grid, describeFailure(0, null, e), status);
     }
+}
+function showGridError(grid, msg, status) {
+    grid.textContent = "";
+    const box = document.createElement("div");
+    box.className = "q-state q-state-error";
+    const t = document.createElement("div"); t.className = "q-state-text"; t.textContent = msg;
+    const b = document.createElement("button"); b.className = "btn-primary"; b.style.marginTop = "14px"; b.style.maxWidth = "200px";
+    b.textContent = "Thử lại"; b.addEventListener("click", () => loadAssignments(status));
+    box.append(t, b);
+    grid.appendChild(box);
 }
 function backToDashboard() { loadSeq++; showView("view-dashboard"); loadAssignments(currentStatusFilter); }
 
 /* ---------- mở bài + hiển thị câu hỏi ---------- */
-function setListMessage(text, spinner, isError) {
+function setListMessage(text, spinner, isError, onRetry) {
     const list = $("questions-list");
     list.textContent = "";
     const box = document.createElement("div");
@@ -327,6 +353,12 @@ function setListMessage(text, spinner, isError) {
     if (spinner) { const s = document.createElement("div"); s.className = "spinner"; box.appendChild(s); }
     const t = document.createElement("div"); t.textContent = text; t.className = "q-state-text";
     box.appendChild(t);
+    if (onRetry) {
+        const b = document.createElement("button"); b.className = "btn-primary";
+        b.style.marginTop = "14px"; b.style.maxWidth = "200px"; b.textContent = "Thử lại";
+        b.addEventListener("click", onRetry);
+        box.appendChild(b);
+    }
     list.appendChild(box);
     return t;
 }
@@ -348,6 +380,7 @@ async function fetchQuestions(seq, textEl) {
 
 async function openWorkspace(assignment) {
     const seq = ++loadSeq;
+    currentAssignment = assignment;
     currentAssignId = String(assignment.assignId);
     currentQuestions = []; qDivs = new Map();
     $("workspace-title").textContent = assignment.name || "";
@@ -359,15 +392,17 @@ async function openWorkspace(assignment) {
     try {
         const { ok, data } = await fetchQuestions(seq, textEl);
         if (seq !== loadSeq) return;
-        if (!ok || !data) return void setListMessage("Lỗi: " + errText(data, "không tải được đề"), false, true);
+        if (!ok || !data) {
+            return void setListMessage(describeFailure(lastStatus(), data, null), false, true, () => openWorkspace(assignment));
+        }
         currentQuestions = data.questions || [];
         currentPutUrl = data.put_url || "";
         currentStartTime = data.start_time || 0;
-        if (!currentQuestions.length) return void setListMessage("Đề không có câu hỏi.", false, true);
+        if (!currentQuestions.length) return void setListMessage("Đề không có câu hỏi.", false, true, () => openWorkspace(assignment));
         renderQuestions();
     } catch (e) {
         if (seq !== loadSeq) return;
-        setListMessage(e && e.name === "AbortError" ? "Server phản hồi quá lâu. Quay lại và thử lại." : "Lỗi kết nối!", false, true);
+        setListMessage(describeFailure(0, null, e), false, true, () => openWorkspace(assignment));
     }
 }
 

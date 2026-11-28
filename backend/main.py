@@ -1,4 +1,7 @@
 # [web-upgrade]
+# [web-upgrade-path]
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.cors import CORSMiddleware
@@ -96,7 +99,7 @@ class OnluyenClient:
     def get_assignments(self, filter_status: str = "todo", page_size: int = 50) -> List[Dict[str, Any]]:
         url = f"{self.BASE_API}/school-online/assignment/assign-student-suggest?pageIndex=1&pageSize={page_size}"
         res = self.session.get(url, timeout=15)
-        if res.status_code in (401, 403):
+        if res.status_code == 401:
             raise HTTPException(status_code=401, detail="Phiên đăng nhập đã hết hạn")
         if res.status_code != 200:
             return []
@@ -322,7 +325,7 @@ class SubmitReq(BaseModel):
 
 @app.get("/api/health")
 def api_health():
-    return {"ok": True}
+    return {"ok": True, "v": 2}
 
 
 @app.post("/api/login")
