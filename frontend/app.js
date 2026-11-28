@@ -1,4 +1,4 @@
-const BACKEND_URL = "http://127.0.0.1:8000"; 
+const BACKEND_URL = "https://onluyen-web.onrender.com"; 
 let authToken = "";
 let currentAssignId = "";
 let currentQuestions = [];
