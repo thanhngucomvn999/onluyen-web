@@ -5,7 +5,6 @@ let currentQuestions = [];
 let currentPutUrl = "";
 let currentStartTime = 0;
 
-// Lưu tài khoản khi tải trang
 window.addEventListener('DOMContentLoaded', () => {
     const savedUser = localStorage.getItem('onluyen_user');
     const savedPass = localStorage.getItem('onluyen_pass');
@@ -55,7 +54,6 @@ async function handleLogin() {
         
         if (res.ok && data.token) {
             authToken = data.token;
-            // LƯU TÀI KHOẢN VÀO THIẾT BỊ
             localStorage.setItem('onluyen_user', u);
             localStorage.setItem('onluyen_pass', p);
             
@@ -270,14 +268,13 @@ async function submitAnswers() {
     const waitMins = parseInt(document.getElementById('waitMinutes').value);
     const btn = document.getElementById('btn-submit');
     
-    // XÂY DỰNG DỮ LIỆU GỐC (ĐÚNG CHUẨN PYTHON BẢN GỐC)
     let s3Answers = [];
     currentQuestions.forEach(q => {
         const stepId = q.stepId;
         if (q.typeAnswer === 1) {
             const opts = q.options.map((_, i) => {
                 const sel = document.querySelector(`select[name="q_${stepId}_${i}"]`);
-                return sel ? (sel.value === "true" ? "true" : "false") : "false";
+                return sel ? sel.value : "false"; // value is "true" or "false"
             });
             s3Answers.push({ stepId: stepId, optionId: [], optionText: opts });
         } else if (q.typeAnswer === 3 || q.typeAnswer === 5) {
@@ -285,11 +282,11 @@ async function submitAnswers() {
             s3Answers.push({ stepId: stepId, optionId: [], optionText: [txt] });
         } else {
             const sel = document.querySelector(`select[name="q_${stepId}"]`);
+            let chosenOptId = q.options[0].idOption;
             if (sel && sel.value !== "") {
-                s3Answers.push({ stepId: stepId, optionId: [parseInt(sel.value)], optionText: [] });
-            } else {
-                s3Answers.push({ stepId: stepId, optionId: [q.options[0].idOption], optionText: [] });
+                chosenOptId = sel.value; // SỬA LỖI: Không ép kiểu parseInt, giữ nguyên gốc
             }
+            s3Answers.push({ stepId: stepId, optionId: [chosenOptId], optionText: [] });
         }
     });
 
@@ -316,7 +313,7 @@ async function submitAnswers() {
             backToDashboard();
         } else {
             logAI("Lỗi nộp bài: " + data.detail, true);
-            alert("Lỗi nộp bài: " + data.detail); // Hiển thị lỗi ra cho người dùng thấy
+            alert("Lỗi nộp bài: " + data.detail); 
         }
     } catch (e) {
         logAI("Lỗi kết nối khi nộp bài!", true);

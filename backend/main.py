@@ -138,7 +138,39 @@ class GeminiSolver:
         prompt = f"Câu hỏi: {question}\nCác lựa chọn:\n" + "\n".join(options) + "\nChỉ trả lời DUY NHẤT một chữ cái (A, B, C, D)."
         raw = self.call(prompt).upper()
         match = re.search(r"\b([A-D])\b", raw)
-        return match.group(1) if match else "A" # Fallback A nếu AI lỗi
+        return match.group(1) if match else "A"
+
+    # KHÔI PHỤC LOGIC GỐC: ĐÚNG/SAI
+    def solve_true_false(self, question: str, statements: List[str]) -> List[str]:
+        prompt = (
+            f"Đánh giá tính Đúng hoặc Sai của từng ý sau dựa trên câu hỏi:\n"
+            f"Đề bài: {question}\n"
+            f"Các ý cần xét:\n" + "\n".join([f"{i+1}. {st}" for i, st in enumerate(statements)]) + "\n\n"
+            f"Trả về kết quả dưới dạng danh sách chữ cái Đ hoặc S cách nhau bởi dấu phẩy.\n"
+            f"Ví dụ: Đ, S, Đ, S. Không viết gì thêm."
+        )
+        raw = self.call(prompt)
+        tokens = [t.strip().upper() for t in raw.replace(".", ",").split(",") if t.strip()]
+        res = []
+        for t in tokens:
+            if "Đ" in t or "D" in t or "TRUE" in t:
+                res.append("Đ")
+            elif "S" in t or "FALSE" in t:
+                res.append("S")
+        while len(res) < len(statements):
+            res.append("Đ")
+        return res[:len(statements)]
+
+    # KHÔI PHỤC LOGIC GỐC: TỰ LUẬN
+    def solve_text(self, question: str) -> str:
+        prompt = (
+            f"Hãy giải bài tập và đưa ra đáp số cuối cùng cho câu hỏi sau:\n"
+            f"Câu hỏi: {question}\n"
+            f"Chỉ trả về DUY NHẤT giá trị đáp số (số hoặc từ khóa ngắn gọn). Không giải thích."
+        )
+        raw = self.call(prompt)
+        lines = [l.strip() for l in raw.split("\n") if l.strip()]
+        return lines[-1] if lines else "0"
 
 @app.post("/api/login")
 def api_login(req: LoginReq):
@@ -215,16 +247,20 @@ def api_solve(req: SolveReq):
         clean_content = clean_text_for_ai(q["content"])
         
         if ta in (3, 5):
-            prompt = f"Giải bài tập sau và chỉ trả về đáp số cuối cùng:\n{clean_content}"
-            ans_text = solver.call(prompt).split('\n')[-1].strip()
-            if not ans_text: ans_text = "0"
+            # Tự luận
+            ans_text = solver.solve_text(clean_content)
             results[step_id] = {"value": ans_text, "display": ans_text}
             
         elif ta == 1:
+            # Đúng sai
             stmts = [clean_text_for_ai(o["content"]) for o in q["options"]]
-            results[step_id] = {"value": ["true"]*len(stmts), "display": "Đ, Đ, Đ, Đ"}
+            tf_list = solver.solve_true_false(clean_content, stmts)
+            opt_texts = ["true" if v == "Đ" else "false" for v in tf_list]
+            display_str = ", ".join(tf_list)
+            results[step_id] = {"value": opt_texts, "display": display_str}
             
         else:
+            # Trắc nghiệm
             opts = [f"{chr(65+i)}. {clean_text_for_ai(o['content'])}" for i, o in enumerate(q["options"])]
             ans_letter = solver.solve_choice(clean_content, opts)
             letter_idx = ord(ans_letter) - 65
@@ -249,7 +285,7 @@ def api_submit(req: SubmitReq):
     client = OnluyenClient()
     client.session.headers.update({"authorization": f"Bearer {req.token}"})
     
-    # FIX LỖI S3: Sử dụng chính xác hệ thống gửi dữ liệu gốc (thêm Referer, bắt lỗi)
+    # KHÔI PHỤC CHÍNH XÁC HỆ THỐNG GỬI S3 GỐC
     headers = {
         "Content-Type": "application/json",
         "Origin": "https://app.onluyen.vn",
