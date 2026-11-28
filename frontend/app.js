@@ -5,6 +5,16 @@ let currentQuestions = [];
 let currentPutUrl = "";
 let currentStartTime = 0;
 
+// Lưu tài khoản khi tải trang
+window.addEventListener('DOMContentLoaded', () => {
+    const savedUser = localStorage.getItem('onluyen_user');
+    const savedPass = localStorage.getItem('onluyen_pass');
+    if (savedUser && savedPass) {
+        document.getElementById('username').value = savedUser;
+        document.getElementById('password').value = savedPass;
+    }
+});
+
 function showView(viewId) {
     document.querySelectorAll('.view-container').forEach(v => v.classList.remove('active'));
     document.getElementById(viewId).classList.add('active');
@@ -33,18 +43,22 @@ async function handleLogin() {
     btn.innerText = "Đang xử lý..."; btn.disabled = true; 
     err.classList.add('hidden'); err.innerText = "";
     
+    const u = document.getElementById('username').value;
+    const p = document.getElementById('password').value;
+    
     try {
         const res = await fetch(`${BACKEND_URL}/api/login`, {
             method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                username: document.getElementById('username').value,
-                password: document.getElementById('password').value
-            })
+            body: JSON.stringify({ username: u, password: p })
         });
         const data = await res.json();
         
         if (res.ok && data.token) {
             authToken = data.token;
+            // LƯU TÀI KHOẢN VÀO THIẾT BỊ
+            localStorage.setItem('onluyen_user', u);
+            localStorage.setItem('onluyen_pass', p);
+            
             document.getElementById('display-user').innerText = data.display_name || "Học sinh";
             showView('view-dashboard');
             loadAssignments();
@@ -86,7 +100,10 @@ async function loadAssignments() {
     } catch (e) { alert("Lỗi tải danh sách bài!"); }
 }
 
-function logout() { authToken = ""; showView('view-login'); }
+function logout() { 
+    authToken = ""; 
+    showView('view-login'); 
+}
 function backToDashboard() { showView('view-dashboard'); }
 
 async function openWorkspace(assignment) {
@@ -253,13 +270,14 @@ async function submitAnswers() {
     const waitMins = parseInt(document.getElementById('waitMinutes').value);
     const btn = document.getElementById('btn-submit');
     
+    // XÂY DỰNG DỮ LIỆU GỐC (ĐÚNG CHUẨN PYTHON BẢN GỐC)
     let s3Answers = [];
     currentQuestions.forEach(q => {
         const stepId = q.stepId;
         if (q.typeAnswer === 1) {
             const opts = q.options.map((_, i) => {
                 const sel = document.querySelector(`select[name="q_${stepId}_${i}"]`);
-                return sel ? sel.value : "false";
+                return sel ? (sel.value === "true" ? "true" : "false") : "false";
             });
             s3Answers.push({ stepId: stepId, optionId: [], optionText: opts });
         } else if (q.typeAnswer === 3 || q.typeAnswer === 5) {
@@ -298,9 +316,11 @@ async function submitAnswers() {
             backToDashboard();
         } else {
             logAI("Lỗi nộp bài: " + data.detail, true);
+            alert("Lỗi nộp bài: " + data.detail); // Hiển thị lỗi ra cho người dùng thấy
         }
     } catch (e) {
         logAI("Lỗi kết nối khi nộp bài!", true);
+        alert("Lỗi kết nối khi nộp bài!");
     } finally {
         btn.innerText = "Nộp bài ngay"; btn.disabled = false;
     }

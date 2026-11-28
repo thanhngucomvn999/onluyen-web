@@ -8,7 +8,7 @@ app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], # Giữ nguyên cho phép tất cả để tránh lỗi CORS
+    allow_origins=["*"], 
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -22,7 +22,6 @@ def clean_text_for_ai(html: str) -> str:
     html = re.sub(r'<br\s*/?>', '\n', html, flags=re.IGNORECASE)
     html = re.sub(r'</p>', '\n', html, flags=re.IGNORECASE)
     text = re.sub(r'<[^>]+>', ' ', html)
-    # Sửa lỗi ngoặc kép ở dòng dưới đây
     text = text.replace('&nbsp;', ' ').replace('&lt;', '<').replace('&gt;', '>').replace('&amp;', '&').replace('&quot;', '"').replace('&#39;', "'")
     text = re.sub(r'[ \t]+', ' ', text)
     text = re.sub(r'\n\s*\n', '\n', text)
@@ -249,11 +248,32 @@ def api_solve(req: SolveReq):
 def api_submit(req: SubmitReq):
     client = OnluyenClient()
     client.session.headers.update({"authorization": f"Bearer {req.token}"})
-    headers = {"Content-Type": "application/json", "Origin": "https://app.onluyen.vn"}
-    requests.put(req.put_url, data=json.dumps(req.s3_answers, ensure_ascii=False), headers=headers, timeout=20)
-    if req.submit_mode == "3": return {"message": "Đã lưu đáp án, KHÔNG nộp bài."}
+    
+    # FIX LỖI S3: Sử dụng chính xác hệ thống gửi dữ liệu gốc (thêm Referer, bắt lỗi)
+    headers = {
+        "Content-Type": "application/json",
+        "Origin": "https://app.onluyen.vn",
+        "Referer": "https://app.onluyen.vn/"
+    }
+    
+    try:
+        res_s3 = requests.put(req.put_url, data=json.dumps(req.s3_answers, ensure_ascii=False), headers=headers, timeout=20)
+        if res_s3.status_code != 200:
+            print(f"\n[S3 UPLOAD FAILED] Mã lỗi: {res_s3.status_code} - Phản hồi: {res_s3.text}\n")
+            raise HTTPException(status_code=500, detail=f"Lỗi upload lên S3: {res_s3.text}")
+    except Exception as e:
+        print(f"\n[S3 EXCEPTION] {str(e)}\n")
+        raise HTTPException(status_code=500, detail=f"Lỗi kết nối S3: {str(e)}")
+
+    if req.submit_mode == "3": 
+        return {"message": "Đã lưu đáp án thành công, KHÔNG nộp bài."}
+        
     if req.submit_mode == "2":
         elapsed = int(time.time()) - req.start_time
         time.sleep(max(0, (req.wait_minutes * 60) - elapsed))
-    client.submit(req.assign_id)
+
+    res = client.submit(req.assign_id)
+    if not res.get("success", True):
+        raise HTTPException(status_code=500, detail=f"Lỗi nộp bài từ Onluyen: {res.get('message')}")
+        
     return {"message": "Nộp bài thành công!"}
