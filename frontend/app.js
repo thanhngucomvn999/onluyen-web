@@ -1,392 +1,598 @@
-const BACKEND_URL = "https://onluyen-web.onrender.com"; // Đổi thành http://localhost:8000 nếu chạy local
+"use strict";
+/* Onluyen web - frontend (web-upgrade) */
+const BACKEND_URL = "https://onluyen-web.onrender.com";
+const REQ_TIMEOUT_MS = 45000;
+const IDLE_LOGOUT_MS = 30 * 60 * 1000;
+
 let authToken = "";
 let currentAssignId = "";
 let currentQuestions = [];
 let currentPutUrl = "";
 let currentStartTime = 0;
 let currentStatusFilter = "todo";
+let qDivs = new Map();
+let lastActive = Date.now();
+let loadSeq = 0;
+let busy = false;
 
-function saveCfg(key, val) { localStorage.setItem(`onluyen_${key}`, val); }
-function loadCfg(key, fallback = "") { return localStorage.getItem(`onluyen_${key}`) ?? fallback; }
+const $ = (id) => document.getElementById(id);
 
-window.addEventListener('DOMContentLoaded', () => {
-    const u = localStorage.getItem('onluyen_user');
-    const p = localStorage.getItem('onluyen_pass');
-    if (u) document.getElementById('username').value = u;
-    if (p) document.getElementById('password').value = p;
+/* ---------- lưu trữ ---------- */
+function saveCfg(key, val) { try { localStorage.setItem("onluyen_" + key, val); } catch (e) {} }
+function loadCfg(key, fallback = "") {
+    try { const v = localStorage.getItem("onluyen_" + key); return v === null ? fallback : v; } catch (e) { return fallback; }
+}
+// Dữ liệu nhạy cảm chỉ sống trong sessionStorage (mất khi đóng tab)
+function saveSecret(key, val) { try { sessionStorage.setItem("onluyen_" + key, val); } catch (e) {} }
+function loadSecret(key) { try { return sessionStorage.getItem("onluyen_" + key) || ""; } catch (e) { return ""; } }
+function dropSecret(key) { try { sessionStorage.removeItem("onluyen_" + key); } catch (e) {} }
 
-    document.getElementById('solverType').value   = loadCfg('solver_type', 'gemini');
-    document.getElementById('apiKey').value       = loadCfg('gemini_key', '');
-    document.getElementById('model').value        = loadCfg('gemini_model', 'gemini-2.0-flash');
-    document.getElementById('pacingMode').value   = loadCfg('pacing_mode', '1');
-    document.getElementById('totalMinutes').value = loadCfg('total_minutes', '10');
-    document.getElementById('secPerQ').value      = loadCfg('sec_per_q', '15');
-    document.getElementById('submitMode').value   = loadCfg('submit_mode', '1');
-    document.getElementById('waitMinutes').value  = loadCfg('wait_minutes', '10');
+function migrateLegacyStorage() {
+    try {
+        localStorage.removeItem("onluyen_pass");                 // không bao giờ lưu mật khẩu
+        const k = localStorage.getItem("onluyen_gemini_key");    // chuyển key sang sessionStorage
+        if (k) {
+            if (!loadSecret("gemini_key")) saveSecret("gemini_key", k);
+            localStorage.removeItem("onluyen_gemini_key");
+        }
+    } catch (e) {}
+}
 
-    updateSolverUI();
-    updatePacingUI();
-    updateSubmitUI();
+/* ---------- HTML an toàn ---------- */
+const OK_TAGS = new Set(["b", "strong", "i", "em", "u", "sub", "sup", "br", "p", "span", "div", "img",
+    "table", "thead", "tbody", "tr", "td", "th", "ul", "ol", "li"]);
+const DROP_TAGS = new Set(["script", "style", "iframe", "object", "embed", "svg", "math", "link", "meta"]);
+const IMG_OK = /^(data:image\/(png|jpe?g|gif|webp);base64,|https:\/\/)/i;
 
-    document.getElementById('solverType').addEventListener('change', updateSolverUI);
-    document.getElementById('pacingMode').addEventListener('change', updatePacingUI);
-    document.getElementById('submitMode').addEventListener('change', updateSubmitUI);
+function escapeHtml(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function textToHtml(s) { return escapeHtml(s).replace(/\n/g, "<br>"); }
+
+function cleanNode(node) {
+    for (const ch of Array.from(node.childNodes)) {
+        if (ch.nodeType === 3) continue;
+        if (ch.nodeType !== 1) { ch.remove(); continue; }
+        const tag = ch.tagName.toLowerCase();
+        if (DROP_TAGS.has(tag)) { ch.remove(); continue; }
+        cleanNode(ch);
+        if (!OK_TAGS.has(tag)) { ch.replaceWith(...Array.from(ch.childNodes)); continue; }
+        for (const a of Array.from(ch.attributes)) {
+            const keep = (tag === "img" && (a.name === "src" || a.name === "alt")) ||
+                ((tag === "td" || tag === "th") && (a.name === "colspan" || a.name === "rowspan"));
+            if (!keep) ch.removeAttribute(a.name);
+        }
+        if (tag === "img") {
+            if (!IMG_OK.test(ch.getAttribute("src") || "")) { ch.remove(); continue; }
+            ch.setAttribute("loading", "lazy");
+            ch.setAttribute("decoding", "async");
+            ch.setAttribute("referrerpolicy", "no-referrer");
+        }
+    }
+}
+// <template> là tài liệu "chết": không chạy script, không tải ảnh cho tới khi chèn vào trang
+function safeHtml(raw) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = raw || "";
+    cleanNode(tpl.content);
+    return tpl.innerHTML;
+}
+
+/* ---------- KaTeX ---------- */
+function withKatex(fn, tries = 60) {
+    if (window.renderMathInElement) return fn();
+    if (tries > 0) setTimeout(() => withKatex(fn, tries - 1), 100);
+}
+function renderMath(el) {
+    withKatex(() => {
+        try {
+            window.renderMathInElement(el, {
+                delimiters: [
+                    { left: "$$", right: "$$", display: true },
+                    { left: "\\[", right: "\\]", display: true },
+                    { left: "\\(", right: "\\)", display: false },
+                    { left: "$", right: "$", display: false }
+                ],
+                throwOnError: false
+            });
+        } catch (e) { /* bỏ qua lỗi công thức, giữ nguyên văn bản */ }
+    });
+}
+
+/* ---------- gọi API ---------- */
+async function api(path, { method = "GET", body, auth = true, timeout = REQ_TIMEOUT_MS, onSlow } = {}) {
+    const ctrl = new AbortController();
+    const killer = setTimeout(() => ctrl.abort(), timeout);
+    const slow = onSlow ? setTimeout(onSlow, 6000) : null;
+    try {
+        const headers = {};
+        if (body !== undefined) headers["Content-Type"] = "application/json";
+        if (auth && authToken) headers["Authorization"] = "Bearer " + authToken;
+        const res = await fetch(BACKEND_URL + path, {
+            method, headers, signal: ctrl.signal, cache: "no-store", referrerPolicy: "no-referrer",
+            body: body !== undefined ? JSON.stringify(body) : undefined
+        });
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+        if (res.status === 401 && auth) forceLogout("Phiên đăng nhập đã hết hạn, hãy đăng nhập lại.");
+        return { ok: res.ok, status: res.status, data };
+    } finally {
+        clearTimeout(killer);
+        if (slow) clearTimeout(slow);
+    }
+}
+function errText(data, fallback) {
+    return data && typeof data.detail === "string" ? data.detail : fallback;
+}
+
+/* ---------- khởi động ---------- */
+window.addEventListener("DOMContentLoaded", () => {
+    migrateLegacyStorage();
+    $("username").value = loadCfg("user", "");
+
+    $("solverType").value = loadCfg("solver_type", "gemini");
+    $("apiKey").value = loadSecret("gemini_key");
+    $("model").value = loadCfg("gemini_model", "gemini-2.0-flash");
+    $("pacingMode").value = loadCfg("pacing_mode", "1");
+    $("totalMinutes").value = loadCfg("total_minutes", "10");
+    $("secPerQ").value = loadCfg("sec_per_q", "15");
+    $("submitMode").value = loadCfg("submit_mode", "1");
+    $("waitMinutes").value = loadCfg("wait_minutes", "10");
+
+    updateSolverUI(); updatePacingUI(); updateSubmitUI();
+    $("solverType").addEventListener("change", updateSolverUI);
+    $("pacingMode").addEventListener("change", updatePacingUI);
+    $("submitMode").addEventListener("change", updateSubmitUI);
+    $("password").addEventListener("keydown", (e) => { if (e.key === "Enter") handleLogin(); });
+
+    const ACTIONS = { handleLogin, logout, loadAssignments, backToDashboard, switchMobileTab, runAI, submitAnswers };
+    document.addEventListener("click", (e) => {
+        const el = e.target.closest("[data-act]");
+        if (!el) return;
+        const fn = ACTIONS[el.dataset.act];
+        if (fn) fn(el.dataset.arg || undefined);
+    });
+
+    ["click", "keydown", "touchstart"].forEach((ev) =>
+        document.addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true }));
+    setInterval(() => {
+        if (authToken && !busy && Date.now() - lastActive > IDLE_LOGOUT_MS) forceLogout("Đã tự đăng xuất do không hoạt động.");
+    }, 60000);
+
+    // đánh thức server (Render free ngủ khi nhàn rỗi) để lần đăng nhập đầu không bị treo
+    fetch(BACKEND_URL + "/api/health", { cache: "no-store", referrerPolicy: "no-referrer" }).catch(() => {});
+
+    authToken = loadSecret("token");
+    if (authToken) {
+        $("display-user").textContent = loadSecret("display") || "Học sinh";
+        showView("view-dashboard");
+        loadAssignments("todo");
+    }
 });
 
 function updateSolverUI() {
-    const t = document.getElementById('solverType').value;
-    document.getElementById('gemini-fields').style.display = (t === 'gemini') ? 'block' : 'none';
-    saveCfg('solver_type', t);
+    const t = $("solverType").value;
+    $("gemini-fields").style.display = (t === "gemini") ? "block" : "none";
+    saveCfg("solver_type", t);
 }
 function updatePacingUI() {
-    const m = document.getElementById('pacingMode').value;
-    document.getElementById('total-minutes-group').style.display = (m === '2') ? 'block' : 'none';
-    document.getElementById('sec-per-q-group').style.display    = (m === '3') ? 'block' : 'none';
-    saveCfg('pacing_mode', m);
+    const m = $("pacingMode").value;
+    $("total-minutes-group").style.display = (m === "2") ? "block" : "none";
+    $("sec-per-q-group").style.display = (m === "3") ? "block" : "none";
+    saveCfg("pacing_mode", m);
 }
 function updateSubmitUI() {
-    const m = document.getElementById('submitMode').value;
-    document.getElementById('wait-time-group').style.display = (m === '2') ? 'block' : 'none';
-    saveCfg('submit_mode', m);
+    const m = $("submitMode").value;
+    $("wait-time-group").style.display = (m === "2") ? "block" : "none";
+    saveCfg("submit_mode", m);
 }
 
 function showView(id) {
-    document.querySelectorAll('.view-container').forEach(v => v.classList.remove('active'));
-    document.getElementById(id).classList.add('active');
+    document.querySelectorAll(".view-container").forEach((v) => v.classList.remove("active"));
+    $(id).classList.add("active");
 }
 function switchMobileTab(tabName) {
     if (window.innerWidth > 768) return;
-    document.querySelectorAll('.mobile-tabs button').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.left-panel, .right-panel').forEach(p => p.classList.remove('active'));
-    document.getElementById(`tab-${tabName}`).classList.add('active');
-    document.getElementById(`panel-${tabName}`).classList.add('active');
+    document.querySelectorAll(".mobile-tabs button").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".left-panel, .right-panel").forEach((p) => p.classList.remove("active"));
+    $("tab-" + tabName).classList.add("active");
+    $("panel-" + tabName).classList.add("active");
 }
-
 function logAI(msg, isError = false) {
-    const logs = document.getElementById('ai-logs');
-    const div = document.createElement('div');
-    div.textContent = `> ${msg}`;
-    if (isError) div.style.color = '#ef4444';
+    const logs = $("ai-logs");
+    const div = document.createElement("div");
+    div.textContent = "> " + msg;
+    if (isError) div.style.color = "#ef4444";
     logs.appendChild(div);
     logs.scrollTop = logs.scrollHeight;
 }
+function showLoginError(msg) {
+    const err = $("login-error");
+    err.textContent = msg;
+    err.classList.remove("hidden");
+}
 
+/* ---------- đăng nhập / đăng xuất ---------- */
 async function handleLogin() {
-    const btn = document.getElementById('btn-login');
-    const err = document.getElementById('login-error');
-    btn.innerText = "Đang xử lý..."; btn.disabled = true;
-    err.classList.add('hidden'); err.innerText = "";
+    const btn = $("btn-login");
+    const u = $("username").value.trim();
+    const p = $("password").value;
+    $("login-error").classList.add("hidden");
+    if (!u || !p) return showLoginError("Nhập tài khoản và mật khẩu.");
 
-    const u = document.getElementById('username').value;
-    const p = document.getElementById('password').value;
-
+    btn.textContent = "Đang xử lý..."; btn.disabled = true;
     try {
-        const res = await fetch(`${BACKEND_URL}/api/login`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username: u, password: p })
+        const { ok, data } = await api("/api/login", {
+            method: "POST", auth: false, body: { username: u, password: p },
+            onSlow: () => { btn.textContent = "Server đang khởi động..."; }
         });
-        const data = await res.json();
-        if (res.ok && data.token) {
+        if (ok && data && data.token) {
             authToken = data.token;
-            localStorage.setItem('onluyen_user', u);
-            localStorage.setItem('onluyen_pass', p);
-            document.getElementById('display-user').innerText = data.display_name || "Học sinh";
-            showView('view-dashboard');
-            loadAssignments('todo');
+            saveSecret("token", authToken);
+            saveSecret("display", data.display_name || "Học sinh");
+            saveCfg("user", u);
+            $("password").value = "";          // không giữ mật khẩu trong DOM / bộ nhớ trang
+            $("display-user").textContent = data.display_name || "Học sinh";
+            lastActive = Date.now();
+            showView("view-dashboard");
+            loadAssignments("todo");
         } else {
-            err.innerText = data.detail || "Đăng nhập thất bại!";
-            err.classList.remove('hidden');
+            showLoginError(errText(data, "Đăng nhập thất bại!"));
         }
     } catch (e) {
-        err.innerText = "Lỗi kết nối Server!";
-        err.classList.remove('hidden');
+        showLoginError(e && e.name === "AbortError" ? "Server phản hồi quá lâu, thử lại sau ít giây." : "Lỗi kết nối Server!");
     } finally {
-        btn.innerText = "Đăng nhập"; btn.disabled = false;
+        btn.textContent = "Đăng nhập"; btn.disabled = false;
     }
 }
 
-async function loadAssignments(status = 'todo') {
-    currentStatusFilter = status;
-    document.querySelectorAll('.status-tab').forEach(t => t.classList.remove('active'));
-    const activeTab = document.getElementById(`tab-status-${status}`);
-    if (activeTab) activeTab.classList.add('active');
+function clearSession() {
+    authToken = "";
+    dropSecret("token"); dropSecret("display");
+    currentQuestions = []; currentPutUrl = ""; qDivs = new Map();
+    loadSeq++;
+    $("questions-list").textContent = "";
+    $("assignment-grid").textContent = "";
+    $("password").value = "";
+}
+function logout() { clearSession(); showView("view-login"); }
+function forceLogout(msg) {
+    if (!authToken) return;
+    clearSession();
+    showView("view-login");
+    showLoginError(msg);
+}
 
-    const grid = document.getElementById('assignment-grid');
-    grid.innerHTML = "<p>Đang tải...</p>";
+/* ---------- danh sách bài ---------- */
+async function loadAssignments(status = "todo") {
+    currentStatusFilter = status;
+    document.querySelectorAll(".status-tab").forEach((t) => t.classList.remove("active"));
+    const activeTab = $("tab-status-" + status);
+    if (activeTab) activeTab.classList.add("active");
+
+    const grid = $("assignment-grid");
+    grid.textContent = "";
+    const loading = document.createElement("p");
+    loading.textContent = "Đang tải...";
+    grid.appendChild(loading);
 
     try {
-        const res = await fetch(`${BACKEND_URL}/api/assignments?token=${authToken}&status=${status}`);
-        const assignments = await res.json();
-        grid.innerHTML = "";
-
-        if (!assignments.length) {
-            grid.innerHTML = `<p>${status === 'todo' ? 'Không có bài tập nào chưa làm.' : 'Chưa có bài tập nào đã nộp.'}</p>`;
-            return;
-        }
-
-        assignments.forEach(a => {
-            const card = document.createElement('div');
-            card.className = 'assignment-card';
-            const scoreHtml = (status === 'done' && a.score != null)
-                ? `<div class="badge badge-score">Điểm: ${a.score}</div>` : '';
-            card.innerHTML = `
-                <h4>${a.name}</h4>
-                <p>Lớp: ${a.className}</p>
-                <div class="badge">${a.statusText}</div>
-                ${scoreHtml}
-            `;
-            if (status === 'todo') card.onclick = () => openWorkspace(a);
-            grid.appendChild(card);
+        const { ok, data } = await api("/api/assignments?status=" + encodeURIComponent(status), {
+            onSlow: () => { loading.textContent = "Server đang khởi động, vui lòng chờ chút..."; }
         });
+        if (!authToken) return;
+        grid.textContent = "";
+        if (!ok || !Array.isArray(data)) {
+            const p = document.createElement("p");
+            p.style.color = "red"; p.textContent = errText(data, "Lỗi tải danh sách bài!");
+            return void grid.appendChild(p);
+        }
+        if (!data.length) {
+            const p = document.createElement("p");
+            p.textContent = status === "todo" ? "Không có bài tập nào chưa làm." : "Chưa có bài tập nào đã nộp.";
+            return void grid.appendChild(p);
+        }
+        const frag = document.createDocumentFragment();
+        data.forEach((a) => {
+            const card = document.createElement("div");
+            card.className = "assignment-card";
+            const h = document.createElement("h4"); h.textContent = a.name || "";
+            const cls = document.createElement("p"); cls.textContent = "Lớp: " + (a.className || "");
+            const st = document.createElement("div"); st.className = "badge"; st.textContent = a.statusText || "";
+            card.append(h, cls, st);
+            if (status === "done" && a.score != null) {
+                const sc = document.createElement("div");
+                sc.className = "badge badge-score"; sc.textContent = "Điểm: " + a.score;
+                card.appendChild(sc);
+            }
+            if (status === "todo") card.addEventListener("click", () => openWorkspace(a));
+            frag.appendChild(card);
+        });
+        grid.appendChild(frag);
     } catch (e) {
-        grid.innerHTML = "<p style='color:red'>Lỗi tải danh sách bài!</p>";
+        grid.textContent = "";
+        const p = document.createElement("p");
+        p.style.color = "red"; p.textContent = "Lỗi tải danh sách bài!";
+        grid.appendChild(p);
     }
 }
+function backToDashboard() { loadSeq++; showView("view-dashboard"); loadAssignments(currentStatusFilter); }
 
-function logout() { authToken = ""; showView('view-login'); }
-function backToDashboard() { showView('view-dashboard'); loadAssignments(currentStatusFilter); }
+/* ---------- mở bài + hiển thị câu hỏi ---------- */
+function setListMessage(text, spinner, isError) {
+    const list = $("questions-list");
+    list.textContent = "";
+    const box = document.createElement("div");
+    box.className = "q-state" + (isError ? " q-state-error" : "");
+    if (spinner) { const s = document.createElement("div"); s.className = "spinner"; box.appendChild(s); }
+    const t = document.createElement("div"); t.textContent = text; t.className = "q-state-text";
+    box.appendChild(t);
+    list.appendChild(box);
+    return t;
+}
+
+async function fetchQuestions(seq, textEl) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const r = await api("/api/get_questions", {
+                method: "POST", body: { assign_id: currentAssignId },
+                onSlow: () => { if (seq === loadSeq) textEl.textContent = "Server đang khởi động, vui lòng chờ..."; }
+            });
+            return r;
+        } catch (e) {
+            if (attempt === 1 || seq !== loadSeq) throw e;
+            if (seq === loadSeq) textEl.textContent = "Kết nối chậm, đang thử lại...";
+        }
+    }
+}
 
 async function openWorkspace(assignment) {
-    currentAssignId = assignment.assignId;
-    document.getElementById('workspace-title').innerText = assignment.name;
-    document.getElementById('ai-logs').innerHTML = '<div class="text-muted">> Hệ thống sẵn sàng...</div>';
-    document.getElementById('questions-list').innerHTML = '<div style="text-align:center; padding:50px;">Đang tải câu hỏi...</div>';
-    if (window.innerWidth <= 768) switchMobileTab('questions');
-    showView('view-workspace');
+    const seq = ++loadSeq;
+    currentAssignId = String(assignment.assignId);
+    currentQuestions = []; qDivs = new Map();
+    $("workspace-title").textContent = assignment.name || "";
+    $("ai-logs").innerHTML = '<div class="text-muted">> Hệ thống sẵn sàng...</div>';
+    const textEl = setListMessage("Đang tải câu hỏi...", true, false);
+    if (window.innerWidth <= 768) switchMobileTab("questions");
+    showView("view-workspace");
 
     try {
-        const res = await fetch(`${BACKEND_URL}/api/get_questions`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token: authToken, assign_id: currentAssignId })
-        });
-        const data = await res.json();
-        if (res.ok) {
-            currentQuestions = data.questions;
-            currentPutUrl = data.put_url;
-            currentStartTime = data.start_time;
-            renderQuestions();
-        } else {
-            document.getElementById('questions-list').innerHTML = `<div style="color:red; text-align:center;">Lỗi: ${data.detail}</div>`;
-        }
+        const { ok, data } = await fetchQuestions(seq, textEl);
+        if (seq !== loadSeq) return;
+        if (!ok || !data) return void setListMessage("Lỗi: " + errText(data, "không tải được đề"), false, true);
+        currentQuestions = data.questions || [];
+        currentPutUrl = data.put_url || "";
+        currentStartTime = data.start_time || 0;
+        if (!currentQuestions.length) return void setListMessage("Đề không có câu hỏi.", false, true);
+        renderQuestions();
     } catch (e) {
-        document.getElementById('questions-list').innerHTML = `<div style="color:red; text-align:center;">Lỗi kết nối!</div>`;
+        if (seq !== loadSeq) return;
+        setListMessage(e && e.name === "AbortError" ? "Server phản hồi quá lâu. Quay lại và thử lại." : "Lỗi kết nối!", false, true);
     }
 }
 
-function renderQuestions() {
-    const list = document.getElementById('questions-list');
-    list.innerHTML = "";
+function optionBody(opt) { return opt.html ? safeHtml(opt.html) : textToHtml(opt.text); }
 
-    currentQuestions.forEach((q, index) => {
-        const div = document.createElement('div');
-        div.className = 'question-item';
-        div.id = `q-${q.stepId}`;
+function buildQuestion(q, index) {
+    const div = document.createElement("div");
+    div.className = "question-item";
+    qDivs.set(q.stepId, div);
 
-        const typeName = q.type === "true_false" ? "Đúng/Sai" : (q.type === "text") ? "Tự luận" : "Trắc nghiệm";
+    const head = document.createElement("div"); head.className = "q-header";
+    const idx = document.createElement("span"); idx.className = "q-index"; idx.textContent = "Câu " + (index + 1);
+    const typ = document.createElement("span"); typ.className = "q-type";
+    typ.textContent = q.type === "true_false" ? "Đúng/Sai" : q.type === "text" ? "Tự luận" : "Trắc nghiệm";
+    head.append(idx, typ);
 
-        let optionsHtml = "";
-        if (q.type === "true_false") {
-            optionsHtml = q.options.map((opt, i) => `
-                <div class="tf-row">
-                    <div style="font-size:14px; line-height:1.5;"><b>Ý ${i+1}:</b> ${opt.text}</div>
-                    <select name="q_${q.stepId}_${i}" class="answer-select">
-                        <option value="false">Sai</option>
-                        <option value="true">Đúng</option>
-                    </select>
-                </div>
-            `).join('');
-        } else if (q.type === "text") {
-            optionsHtml = `<input type="text" class="manual-text" placeholder="Nhập đáp án..." id="text_${q.stepId}">`;
-        } else {
-            optionsHtml = `
-                <select name="q_${q.stepId}" class="answer-select">
-                    <option value="" disabled selected>-- Chọn đáp án --</option>
-                    ${q.options.map((opt, i) => `<option value="${opt.idOption}">${String.fromCharCode(65+i)}. ${opt.text}</option>`).join('')}
-                </select>
-            `;
-        }
+    const content = document.createElement("div");
+    content.className = "q-content";
+    content.innerHTML = q.html ? safeHtml(q.html) : textToHtml(q.content);
 
-        div.innerHTML = `
-            <div class="q-header">
-                <span class="q-index">Câu ${index + 1}</span>
-                <span class="q-type">${typeName}</span>
-            </div>
-            <div class="q-content">${q.content}</div>
-            <div class="options-container">${optionsHtml}</div>
-        `;
-        list.appendChild(div);
-    });
+    const box = document.createElement("div");
+    box.className = "options-container";
 
-    if (window.renderMathInElement) {
-        renderMathInElement(list, {
-            delimiters: [
-                { left: '$$', right: '$$', display: true },
-                { left: '$', right: '$', display: false },
-                { left: '\(', right: '\)', display: false },
-                { left: '\[', right: '\]', display: true }
-            ],
-            throwOnError: false
+    if (q.type === "true_false") {
+        q.options.forEach((opt, i) => {
+            const row = document.createElement("div"); row.className = "tf-row";
+            const lbl = document.createElement("div"); lbl.className = "tf-text";
+            lbl.innerHTML = "<b>Ý " + (i + 1) + ":</b> " + optionBody(opt);
+            const sel = document.createElement("select"); sel.className = "answer-select tf-select";
+            sel.innerHTML = '<option value="false">Sai</option><option value="true">Đúng</option>';
+            row.append(lbl, sel);
+            box.appendChild(row);
+        });
+    } else if (q.type === "text") {
+        const inp = document.createElement("input");
+        inp.type = "text"; inp.className = "manual-text"; inp.placeholder = "Nhập đáp án...";
+        box.appendChild(inp);
+    } else {
+        q.options.forEach((opt, i) => {
+            const label = document.createElement("label"); label.className = "opt-row";
+            const r = document.createElement("input");
+            r.type = "radio"; r.name = "q" + index; r.value = String(opt.idOption);
+            const body = document.createElement("span"); body.className = "opt-body";
+            body.innerHTML = "<b>" + String.fromCharCode(65 + i) + ".</b> " + optionBody(opt);
+            label.append(r, body);
+            box.appendChild(label);
         });
     }
+    div.append(head, content, box);
+    return div;
+}
+
+// Vẽ theo lô nhỏ để giao diện không bị đơ khi đề dài / nhiều ảnh
+function renderQuestions() {
+    const list = $("questions-list");
+    list.textContent = "";
+    qDivs = new Map();
+    const BATCH = 6;
+    let i = 0;
+    function step() {
+        const frag = document.createDocumentFragment();
+        const added = [];
+        for (let n = 0; n < BATCH && i < currentQuestions.length; n++, i++) {
+            const d = buildQuestion(currentQuestions[i], i);
+            frag.appendChild(d); added.push(d);
+        }
+        list.appendChild(frag);
+        added.forEach(renderMath);
+        if (i < currentQuestions.length) requestAnimationFrame(step);
+    }
+    step();
+}
+
+/* ---------- điền / đọc đáp án trong form ---------- */
+function applyAnswer(q, s3) {
+    const div = qDivs.get(q.stepId);
+    if (!div || !s3) return;
+    if (q.type === "choice") {
+        const id = (s3.optionId || [])[0];
+        if (id === undefined) return;
+        const radio = Array.from(div.querySelectorAll('input[type="radio"]')).find((r) => r.value === String(id));
+        if (radio) radio.checked = true;
+    } else if (q.type === "true_false") {
+        const sels = div.querySelectorAll(".tf-select");
+        (s3.optionText || []).forEach((val, idx) => { if (sels[idx]) sels[idx].value = val; });
+    } else {
+        const txt = div.querySelector(".manual-text");
+        if (txt && (s3.optionText || []).length) txt.value = s3.optionText[0];
+    }
+}
+
+function collectAnswers() {
+    const answers = [];
+    let unanswered = 0;
+    currentQuestions.forEach((q) => {
+        const div = qDivs.get(q.stepId);
+        if (q.type === "true_false") {
+            const sels = div ? div.querySelectorAll(".tf-select") : [];
+            const opts = q.options.map((_, i) => (sels[i] ? sels[i].value : "false"));
+            answers.push({ stepId: q.stepId, optionId: [], optionText: opts });
+        } else if (q.type === "text") {
+            const inp = div ? div.querySelector(".manual-text") : null;
+            const v = inp ? inp.value.trim() : "";
+            if (!v) unanswered++;
+            answers.push({ stepId: q.stepId, optionId: [], optionText: [v || "0"] });
+        } else {
+            const checked = div ? div.querySelector('input[type="radio"]:checked') : null;
+            let id = q.options[0] ? q.options[0].idOption : 0;
+            if (checked) { const n = Number(checked.value); id = Number.isNaN(n) ? checked.value : n; } else unanswered++;
+            answers.push({ stepId: q.stepId, optionId: [id], optionText: [] });
+        }
+    });
+    return { answers, unanswered };
+}
+
+/* ---------- chạy AI (logic giữ nguyên như bản cũ) ---------- */
+function slimQuestion(q) {
+    return { ...q, html: undefined, options: q.options.map((o) => ({ idOption: o.idOption, text: o.text })) };
 }
 
 async function runAI() {
-    const solverType = document.getElementById('solverType').value;
-    const apiKey = document.getElementById('apiKey').value;
-    const model = document.getElementById('model').value;
-    const pacingMode = document.getElementById('pacingMode').value;
-    const totalMinutes = parseFloat(document.getElementById('totalMinutes').value) || 10;
-    const secPerQ = parseFloat(document.getElementById('secPerQ').value) || 15;
+    const solverType = $("solverType").value;
+    const apiKey = $("apiKey").value;
+    const model = $("model").value;
+    const pacingMode = $("pacingMode").value;
+    const totalMinutes = parseFloat($("totalMinutes").value) || 10;
+    const secPerQ = parseFloat($("secPerQ").value) || 15;
 
-    if (solverType === 'gemini' && !apiKey) {
-        return alert("Vui lòng nhập Gemini API Key!");
-    }
-    if (!currentQuestions.length) {
-        return alert("Chưa có câu hỏi nào!");
-    }
+    if (solverType === "gemini" && !apiKey) return alert("Vui lòng nhập Gemini API Key!");
+    if (!currentQuestions.length) return alert("Chưa có câu hỏi nào!");
 
-    saveCfg('gemini_key', apiKey);
-    saveCfg('gemini_model', model);
-    saveCfg('total_minutes', totalMinutes);
-    saveCfg('sec_per_q', secPerQ);
+    saveSecret("gemini_key", apiKey);
+    saveCfg("gemini_model", model);
+    saveCfg("total_minutes", totalMinutes);
+    saveCfg("sec_per_q", secPerQ);
 
     let delayPerQuestion = 0;
-    if (pacingMode === '2') {
-        delayPerQuestion = Math.max(0.5, (totalMinutes * 60) / currentQuestions.length);
-    } else if (pacingMode === '3') {
-        delayPerQuestion = secPerQ;
-    }
+    if (pacingMode === "2") delayPerQuestion = Math.max(0.5, (totalMinutes * 60) / currentQuestions.length);
+    else if (pacingMode === "3") delayPerQuestion = secPerQ;
 
-    const btn = document.getElementById('btn-run-ai');
-    btn.disabled = true; btn.innerText = "Đang giải...";
-    document.getElementById('ai-logs').innerHTML = "";
+    const btn = $("btn-run-ai");
+    btn.disabled = true; btn.textContent = "Đang giải...";
+    busy = true;
+    $("ai-logs").textContent = "";
 
-    const solverName = solverType === 'gemini' ? `Gemini (${model})` : "Jev Classifier (classifier.dev)";
-    logAI(`Solver: ${solverName}`);
-    logAI(`Pacing: ${pacingMode === '1' ? 'Tối đa' : pacingMode === '2' ? `Chia đều ${totalMinutes} phút (≈${delayPerQuestion.toFixed(1)}s/câu)` : `Cố định ${secPerQ}s/câu`}`);
+    const solverName = solverType === "gemini" ? "Gemini (" + model + ")" : "Jev Classifier (classifier.dev)";
+    logAI("Solver: " + solverName);
     logAI("Bắt đầu quá trình giải...");
 
     const tStart = Date.now();
-    for (let i = 0; i < currentQuestions.length; i++) {
-        const q = currentQuestions[i];
-        const tQuestion = Date.now();
-
-        logAI(`Đang giải câu ${i + 1}/${currentQuestions.length} (${q.type})...`);
-
-        try {
-            const res = await fetch(`${BACKEND_URL}/api/solve`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    solver_type: solverType,
-                    api_key: apiKey,
-                    model: model,
-                    question: q
-                })
-            });
-
-            if (res.ok) {
-                const data = await res.json();
-
-                const logs = document.getElementById('ai-logs');
-                if (logs.lastChild && logs.lastChild.textContent.includes("Đang giải")) {
-                    logs.removeChild(logs.lastChild);
+    try {
+        for (let i = 0; i < currentQuestions.length; i++) {
+            const q = currentQuestions[i];
+            const tQuestion = Date.now();
+            logAI("Đang giải câu " + (i + 1) + "/" + currentQuestions.length + " (" + q.type + ")...");
+            try {
+                const { ok, data } = await api("/api/solve", {
+                    method: "POST", timeout: 60000,
+                    body: { solver_type: solverType, api_key: apiKey, model: model, question: slimQuestion(q) }
+                });
+                if (!authToken) return;
+                const logs = $("ai-logs");
+                if (logs.lastChild && logs.lastChild.textContent.includes("Đang giải")) logs.removeChild(logs.lastChild);
+                if (ok && data) {
+                    logAI("Câu " + (i + 1) + ": AI chọn " + data.display);
+                    applyAnswer(q, data.s3_answer);
+                } else {
+                    logAI("Lỗi giải câu " + (i + 1) + ": " + errText(data, "unknown"), true);
                 }
-
-                logAI(`Câu ${i + 1}: AI chọn ${data.display}`);
-
-                const qDiv = document.getElementById(`q-${q.stepId}`);
-                if (qDiv) {
-                    const s3 = data.s3_answer;
-                    if (q.type === "choice") {
-                        const sel = qDiv.querySelector(`select[name="q_${q.stepId}"]`);
-                        if (sel && s3.optionId.length > 0) sel.value = s3.optionId[0];
-                    } else if (q.type === "true_false") {
-                        s3.optionText.forEach((val, idx) => {
-                            const sel = qDiv.querySelector(`select[name="q_${q.stepId}_${idx}"]`);
-                            if (sel) sel.value = val;
-                        });
-                    } else if (q.type === "text") {
-                        const txt = qDiv.querySelector(`#text_${q.stepId}`);
-                        if (txt && s3.optionText.length > 0) txt.value = s3.optionText[0];
-                    }
-                }
-            } else {
-                const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
-                logAI(`Lỗi giải câu ${i + 1}: ${err.detail || 'unknown'}`, true);
+            } catch (e) {
+                logAI("Lỗi kết nối câu " + (i + 1), true);
             }
-        } catch (e) {
-            logAI(`Lỗi kết nối câu ${i + 1}`, true);
+            const spent = (Date.now() - tQuestion) / 1000;
+            if (delayPerQuestion > spent) {
+                const waitMs = (delayPerQuestion - spent) * 1000;
+                logAI("⏳ Chờ " + (waitMs / 1000).toFixed(1) + "s (pacing)...");
+                await new Promise((r) => setTimeout(r, waitMs));
+            }
         }
-
-        const spent = (Date.now() - tQuestion) / 1000;
-        if (delayPerQuestion > spent) {
-            const waitMs = (delayPerQuestion - spent) * 1000;
-            logAI(`⏳ Chờ ${(waitMs / 1000).toFixed(1)}s (pacing)...`);
-            await new Promise(r => setTimeout(r, waitMs));
-        }
+        const totalSec = ((Date.now() - tStart) / 1000).toFixed(1);
+        logAI("✅ Hoàn thành " + currentQuestions.length + " câu trong " + totalSec + "s!");
+    } finally {
+        busy = false;
+        btn.disabled = false; btn.textContent = "⚡ Chạy AI giải bài";
     }
-
-    const totalSec = ((Date.now() - tStart) / 1000).toFixed(1);
-    logAI(`✅ Hoàn thành ${currentQuestions.length} câu trong ${totalSec}s!`);
-    btn.disabled = false; btn.innerText = "⚡ Chạy AI giải bài";
 }
 
+/* ---------- nộp bài ---------- */
 async function submitAnswers() {
-    const mode = document.getElementById('submitMode').value;
-    const waitMins = parseInt(document.getElementById('waitMinutes').value) || 10;
-    const btn = document.getElementById('btn-submit');
+    const mode = $("submitMode").value;
+    const waitMins = parseInt($("waitMinutes").value, 10) || 10;
+    const btn = $("btn-submit");
+    saveCfg("wait_minutes", waitMins);
 
-    saveCfg('wait_minutes', waitMins);
+    if (!currentQuestions.length) return alert("Chưa có câu hỏi nào!");
+    const { answers, unanswered } = collectAnswers();
+    if (unanswered > 0 &&
+        !confirm("Còn " + unanswered + " câu chưa có đáp án (trắc nghiệm sẽ lấy phương án A, tự luận sẽ là 0). Vẫn tiếp tục?")) return;
 
-    const s3Answers = [];
-    currentQuestions.forEach(q => {
-        const stepId = q.stepId;
-        if (q.type === "true_false") {
-            const opts = q.options.map((_, i) => {
-                const sel = document.querySelector(`select[name="q_${stepId}_${i}"]`);
-                return sel ? sel.value : "false";
-            });
-            s3Answers.push({ stepId, optionId: [], optionText: opts });
-        } else if (q.type === "text") {
-            const txt = document.getElementById(`text_${stepId}`).value || "0";
-            s3Answers.push({ stepId, optionId: [], optionText: [txt] });
-        } else {
-            const sel = document.querySelector(`select[name="q_${stepId}"]`);
-            let chosenOptId = q.options[0]?.idOption ?? 0;
-            if (sel && sel.value !== "") chosenOptId = Number(sel.value);
-            s3Answers.push({ stepId, optionId: [chosenOptId], optionText: [] });
-        }
-    });
-
-    btn.innerText = "Đang nộp..."; btn.disabled = true;
+    btn.textContent = "Đang nộp..."; btn.disabled = true;
+    busy = true;
     logAI("Đang gửi dữ liệu lên hệ thống...");
-
     try {
-        const res = await fetch(`${BACKEND_URL}/api/submit`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                token: authToken,
-                assign_id: currentAssignId,
-                put_url: currentPutUrl,
-                start_time: currentStartTime,
-                s3_answers: s3Answers,
-                submit_mode: mode,
-                wait_minutes: waitMins
-            })
+        const { ok, data } = await api("/api/submit", {
+            method: "POST",
+            timeout: mode === "2" ? (waitMins + 3) * 60 * 1000 : REQ_TIMEOUT_MS,
+            body: {
+                assign_id: currentAssignId, put_url: currentPutUrl, start_time: currentStartTime,
+                s3_answers: answers, submit_mode: mode, wait_minutes: waitMins
+            }
         });
-        const data = await res.json();
-        if (res.ok) {
+        if (!authToken) return;
+        if (ok && data) {
             logAI("🎉 " + data.message);
             alert(data.message);
             backToDashboard();
         } else {
-            logAI("Lỗi nộp bài: " + data.detail, true);
-            alert("Lỗi nộp bài: " + data.detail);
+            const msg = "Lỗi nộp bài: " + errText(data, "không rõ nguyên nhân");
+            logAI(msg, true); alert(msg);
         }
     } catch (e) {
         logAI("Lỗi kết nối khi nộp bài!", true);
         alert("Lỗi kết nối khi nộp bài!");
     } finally {
-        btn.innerText = "Nộp bài ngay"; btn.disabled = false;
+        busy = false;
+        btn.textContent = "Nộp bài ngay"; btn.disabled = false;
     }
 }

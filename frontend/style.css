@@ -174,3 +174,18 @@ button { cursor: pointer; border: none; border-radius: 8px; font-weight: 600; fo
 .options-container select { padding: 12px; }
 
 #gemini-fields { transition: opacity .2s; }
+
+/* == web-upgrade == */
+.q-content, .opt-body, .tf-text { overflow-wrap: anywhere; line-height: 1.6; }
+.q-content img, .opt-body img, .tf-text img { max-width: 100%; height: auto; border-radius: 6px; margin: 6px 0; background: #fff; }
+.q-content table, .opt-body table { border-collapse: collapse; margin: 8px 0; max-width: 100%; display: block; overflow-x: auto; }
+.q-content td, .q-content th, .opt-body td, .opt-body th { border: 1px solid var(--border); padding: 4px 8px; }
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
+.opt-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; margin: 4px 0; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.opt-row:hover { border-color: var(--primary); }
+.opt-row input[type="radio"] { width: auto; margin-top: 4px; padding: 0; }
+.q-state { text-align: center; padding: 60px 20px; color: var(--text-muted); }
+.q-state-error { color: #ef4444; }
+.q-state-text { margin-top: 14px; font-size: 14px; }
+.spinner { width: 36px; height: 36px; margin: 0 auto; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: wu-spin .8s linear infinite; }
+@keyframes wu-spin { to { transform: rotate(360deg); } }

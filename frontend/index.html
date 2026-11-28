@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net data:; img-src 'self' data: https:; connect-src 'self' https://onluyen-web.onrender.com http://localhost:8000; object-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta name="referrer" content="no-referrer">
     <title>Onluyen Auto Solver</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.8/dist/katex.min.css">
@@ -24,7 +26,7 @@
                 <label>Mật khẩu</label>
                 <input type="password" id="password" placeholder="Nhập mật khẩu...">
             </div>
-            <button onclick="handleLogin()" id="btn-login" class="btn-primary">Đăng nhập</button>
+            <button data-act="handleLogin" data-arg="" id="btn-login" class="btn-primary">Đăng nhập</button>
             <p id="login-error" class="error-msg hidden"></p>
         </div>
     </div>
@@ -34,15 +36,15 @@
             <div class="logo">🚀 Onluyen Auto</div>
             <div class="user-info">
                 <span id="display-user">User</span>
-                <button onclick="logout()" class="btn-text">Đăng xuất</button>
+                <button data-act="logout" data-arg="" class="btn-text">Đăng xuất</button>
             </div>
         </header>
         <main class="dashboard-content">
             <h1>Bài tập của bạn</h1>
 
             <div class="status-tabs">
-                <button id="tab-status-todo" class="status-tab active" onclick="loadAssignments('todo')">📝 Chưa làm</button>
-                <button id="tab-status-done" class="status-tab" onclick="loadAssignments('done')">✅ Đã nộp</button>
+                <button id="tab-status-todo" class="status-tab active" data-act="loadAssignments" data-arg="todo">📝 Chưa làm</button>
+                <button id="tab-status-done" class="status-tab" data-act="loadAssignments" data-arg="done">✅ Đã nộp</button>
             </div>
 
             <div id="assignment-grid" class="grid-container"></div>
@@ -51,14 +53,14 @@
 
     <div id="view-workspace" class="view-container">
         <header class="topbar">
-            <div class="logo cursor-pointer" onclick="backToDashboard()">← Quay lại</div>
+            <div class="logo cursor-pointer" data-act="backToDashboard" data-arg="">← Quay lại</div>
             <h3 id="workspace-title">Tên bài tập</h3>
             <div class="status-badge">Đang làm</div>
         </header>
 
         <div class="mobile-tabs">
-            <button id="tab-questions" class="active" onclick="switchMobileTab('questions')">📝 Câu hỏi</button>
-            <button id="tab-ai" onclick="switchMobileTab('ai')">⚙️ Cấu hình & AI</button>
+            <button id="tab-questions" class="active" data-act="switchMobileTab" data-arg="questions">📝 Câu hỏi</button>
+            <button id="tab-ai" data-act="switchMobileTab" data-arg="ai">⚙️ Cấu hình & AI</button>
         </div>
 
         <div class="workspace-layout">
@@ -109,7 +111,7 @@
                         <label>Số giây mỗi câu</label>
                         <input type="number" id="secPerQ" value="15" min="1">
                     </div>
-                    <button onclick="runAI()" id="btn-run-ai" class="btn-primary">⚡ Chạy AI giải bài</button>
+                    <button data-act="runAI" data-arg="" id="btn-run-ai" class="btn-primary">⚡ Chạy AI giải bài</button>
                 </div>
 
                 <div class="panel-section flex-grow">
@@ -133,7 +135,7 @@
                         <label>Số phút chờ</label>
                         <input type="number" id="waitMinutes" value="10" min="1">
                     </div>
-                    <button onclick="submitAnswers()" id="btn-submit" class="btn-success">Nộp bài ngay</button>
+                    <button data-act="submitAnswers" data-arg="" id="btn-submit" class="btn-success">Nộp bài ngay</button>
                 </div>
             </div>
         </div>

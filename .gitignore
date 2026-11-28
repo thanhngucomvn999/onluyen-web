@@ -1,0 +1,3 @@
+# Bỏ qua tất cả các tệp nén và tệp sao lưu
+*.zip
+*.bak

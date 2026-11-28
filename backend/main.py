@@ -1,40 +1,38 @@
-from fastapi import FastAPI, HTTPException
+# [web-upgrade]
+from fastapi import FastAPI, HTTPException, Header
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
 import requests, base64, json, re, time, urllib.parse, asyncio
+import os, hashlib
+import guard
+from questions import clean_html, parse_raw_questions, build_payload
 
 app = FastAPI()
 
+_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_ORIGINS,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+    max_age=600,
 )
+
+
+@app.middleware("http")
+async def _security_headers(request, call_next):
+    resp = await call_next(request)
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Mobile Safari/537.36"
 
-def _process_img_tag(match: re.Match) -> str:
-    src = match.group(1).strip()
-    return f" ![Hình ảnh]({src}) "
-
-def clean_html(raw_html: str) -> str:
-    if not raw_html:
-        return ""
-    raw_html = re.sub(r'<img[^>]+src=["\']([^"\']+)["\'][^>]*>', _process_img_tag, raw_html)
-    raw_html = re.sub(r'<br\s*/?>', '\n', raw_html, flags=re.IGNORECASE)
-    raw_html = re.sub(r'</p>', '\n', raw_html, flags=re.IGNORECASE)
-    text = re.sub(r"<[^>]+>", " ", raw_html)
-    text = re.sub(r"&nbsp;", " ", text)
-    text = re.sub(r"&lt;", "<", text)
-    text = re.sub(r"&gt;", ">", text)
-    text = re.sub(r"&amp;", "&", text)
-    text = re.sub(r"&quot;", '"', text)
-    text = re.sub(r"&#39;|&apos;", "'", text)
-    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
-    lines = [line for line in lines if line]
-    return "\n".join(lines)
+# clean_html / parse_raw_questions đã chuyển sang questions.py
 
 class OnluyenClient:
     LOGIN_URL = "https://oauth.onluyen.vn/api/account/login"
@@ -98,6 +96,8 @@ class OnluyenClient:
     def get_assignments(self, filter_status: str = "todo", page_size: int = 50) -> List[Dict[str, Any]]:
         url = f"{self.BASE_API}/school-online/assignment/assign-student-suggest?pageIndex=1&pageSize={page_size}"
         res = self.session.get(url, timeout=15)
+        if res.status_code in (401, 403):
+            raise HTTPException(status_code=401, detail="Phiên đăng nhập đã hết hạn")
         if res.status_code != 200:
             return []
         items = res.json().get("data", [])
@@ -151,46 +151,6 @@ class OnluyenClient:
         if res.status_code == 200:
             return res.json()
         return {"success": False, "message": f"HTTP {res.status_code}: {res.text}"}
-
-def parse_raw_questions(raw_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    questions = []
-    for idx, item in enumerate(raw_list):
-        std = item.get("dataStandard", {})
-        if not std:
-            std = item
-        vi = std.get("languagesData", {}).get("vi", {})
-        if not vi:
-            lang_dict = std.get("languagesData", {})
-            vi = lang_dict.get("en") or (list(lang_dict.values())[0] if lang_dict else {})
-
-        step_id = std.get("stepId") or item.get("stepId") or idx
-        ta = std.get("typeAnswer") or item.get("typeAnswer") or 0
-        q_text = clean_html(vi.get("content", ""))
-
-        if ta == 1:
-            q_type = "true_false"
-        elif ta in (3, 5):
-            q_type = "text"
-        else:
-            q_type = "choice"
-
-        options = []
-        raw_opts = std.get("options", []) or vi.get("options", [])
-        for opt in raw_opts:
-            options.append({
-                "idOption": opt.get("idOption", 0),
-                "text": clean_html(opt.get("content", ""))
-            })
-
-        questions.append({
-            "index": idx + 1,
-            "stepId": step_id,
-            "type": q_type,
-            "typeAnswer": ta,
-            "content": q_text,
-            "options": options
-        })
-    return questions
 
 class BaseSolver:
     def solve_choice(self, question, options):
@@ -344,7 +304,6 @@ class LoginReq(BaseModel):
     password: str
 
 class GetQuestionsReq(BaseModel):
-    token: str
     assign_id: str
 
 class SolveReq(BaseModel):
@@ -354,7 +313,6 @@ class SolveReq(BaseModel):
     question: Dict[str, Any]
 
 class SubmitReq(BaseModel):
-    token: str
     assign_id: str
     put_url: str
     start_time: int
@@ -362,35 +320,66 @@ class SubmitReq(BaseModel):
     submit_mode: str
     wait_minutes: int
 
+@app.get("/api/health")
+def api_health():
+    return {"ok": True}
+
+
 @app.post("/api/login")
 def api_login(req: LoginReq):
+    guard.check_login_allowed(req.username)
     client = OnluyenClient()
     success, result = client.login(req.username, req.password)
     if success:
+        guard.clear_login_failures(req.username)
         return result
-    raise HTTPException(status_code=401, detail=str(result))
+    if str(result).startswith("HTTP 4"):  # chỉ tính khi Onluyen từ chối thông tin đăng nhập
+        guard.record_login_failure(req.username)
+    raise HTTPException(status_code=401, detail="Đăng nhập thất bại, kiểm tra lại tài khoản / mật khẩu")
+
 
 @app.get("/api/assignments")
-def api_assignments(token: str, status: str = "todo"):
+def api_assignments(status: str = "todo", authorization: Optional[str] = Header(None)):
+    tk = guard.require_token(authorization)
+    if status not in ("todo", "done"):
+        status = "todo"
     client = OnluyenClient()
-    client.session.headers.update({"authorization": f"Bearer {token}"})
+    client.session.headers.update({"authorization": f"Bearer {tk}"})
     return client.get_assignments(filter_status=status)
 
+
+_Q_CACHE: Dict[str, Any] = {}
+_Q_TTL = 60  # giây
+
+
 @app.post("/api/get_questions")
-def api_get_questions(req: GetQuestionsReq):
+def api_get_questions(req: GetQuestionsReq, authorization: Optional[str] = Header(None)):
+    tk = guard.require_token(authorization)
+    guard.check_id(req.assign_id)
+    now = time.time()
+    key = hashlib.sha256(f"{tk}|{req.assign_id}".encode("utf-8")).hexdigest()
+    hit = _Q_CACHE.get(key)
+    if hit and now - hit[0] < _Q_TTL:
+        return hit[1]
+    for k in [k for k, v in _Q_CACHE.items() if now - v[0] >= _Q_TTL]:
+        _Q_CACHE.pop(k, None)
+
     client = OnluyenClient()
-    client.session.headers.update({"authorization": f"Bearer {req.token}"})
-    test_data = client.get_test_data(req.assign_id)
+    client.session.headers.update({"authorization": f"Bearer {tk}"})
+    try:
+        test_data = client.get_test_data(req.assign_id)
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Onluyen phản hồi chậm hoặc lỗi mạng, thử lại.")
     if not test_data:
         raise HTTPException(status_code=400, detail="Không tải được đề")
-    return {
-        "questions": parse_raw_questions(test_data.get("data", [])),
-        "put_url": test_data.get("preSignedUrlAnswer", ""),
-        "start_time": test_data.get("startTime", int(time.time()))
-    }
+    payload = build_payload(test_data)
+    _Q_CACHE[key] = (now, payload)
+    return payload
+
 
 @app.post("/api/solve")
-def api_solve(req: SolveReq):
+def api_solve(req: SolveReq, authorization: Optional[str] = Header(None)):
+    guard.require_token(authorization)
     if req.solver_type == "jev":
         solver: BaseSolver = JevClassifierSolver()
     else:
@@ -428,9 +417,12 @@ def api_solve(req: SolveReq):
     return {"display": display, "s3_answer": s3_answer, "solver": req.solver_type}
 
 @app.post("/api/submit")
-async def api_submit(req: SubmitReq):
+async def api_submit(req: SubmitReq, authorization: Optional[str] = Header(None)):
+    tk = guard.require_token(authorization)
+    guard.check_id(req.assign_id)
+    guard.check_put_url(req.put_url)
     client = OnluyenClient()
-    client.session.headers.update({"authorization": f"Bearer {req.token}"})
+    client.session.headers.update({"authorization": f"Bearer {tk}"})
 
     saved, msg = client.upload_to_s3(req.put_url, req.s3_answers)
     if not saved:
