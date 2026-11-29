@@ -34,6 +34,30 @@ function saveSecret(key, val) { try { sessionStorage.setItem("onluyen_" + key, v
 function loadSecret(key) { try { return sessionStorage.getItem("onluyen_" + key) || ""; } catch (e) { return ""; } }
 function dropSecret(key) { try { sessionStorage.removeItem("onluyen_" + key); } catch (e) {} }
 
+// Bài đang làm + bản nháp đáp án: sống qua reload, mất khi đóng tab
+function saveCurrent(a) {
+    saveSecret("current", JSON.stringify({ assignId: String(a.assignId), name: a.name || "", className: a.className || "" }));
+}
+function loadCurrent() { try { return JSON.parse(loadSecret("current") || "null"); } catch (e) { return null; } }
+function clearCurrent() { dropSecret("current"); dropSecret("draft"); }
+
+let noticeTimer = null;
+function showNotice(msg, kind) {
+    let box = document.getElementById("app-notice");
+    if (box) box.remove();
+    box = document.createElement("div");
+    box.id = "app-notice";
+    box.className = "notice notice-" + (kind || "info");
+    box.setAttribute("role", "status");
+    const t = document.createElement("span"); t.textContent = msg;
+    const x = document.createElement("button"); x.type = "button"; x.className = "notice-close"; x.textContent = "✕";
+    x.addEventListener("click", () => box.remove());
+    box.append(t, x);
+    document.body.appendChild(box);
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => box.remove(), 15000);
+}
+
 function migrateLegacyStorage() {
     try {
         localStorage.removeItem("onluyen_pass");                 // không bao giờ lưu mật khẩu
@@ -168,7 +192,17 @@ window.addEventListener("DOMContentLoaded", () => {
     $("submitMode").addEventListener("change", updateSubmitUI);
     $("password").addEventListener("keydown", (e) => { if (e.key === "Enter") handleLogin(); });
 
-    const ACTIONS = { handleLogin, logout, loadAssignments, backToDashboard, switchMobileTab, runAI, submitAnswers };
+    const submitBtn = $("btn-submit");
+    if (submitBtn && !$("btn-save")) {
+        const b = document.createElement("button");
+        b.id = "btn-save"; b.type = "button"; b.className = "btn-primary"; b.dataset.act = "saveAnswers";
+        b.textContent = "📤 Gửi đáp án (chỉ câu đã làm)"; b.style.marginBottom = "8px";
+        submitBtn.insertAdjacentElement("beforebegin", b);
+    }
+    $("questions-list").addEventListener("change", scheduleDraft);
+    $("questions-list").addEventListener("input", scheduleDraft);
+
+    const ACTIONS = { handleLogin, logout, loadAssignments, backToDashboard, switchMobileTab, runAI, submitAnswers, saveAnswers };
     document.addEventListener("click", (e) => {
         const el = e.target.closest("[data-act]");
         if (!el) return;
@@ -191,10 +225,47 @@ window.addEventListener("DOMContentLoaded", () => {
     authToken = loadSecret("token");
     if (authToken) {
         $("display-user").textContent = loadSecret("display") || "Học sinh";
-        showView("view-dashboard");
-        loadAssignments("todo");
+        const cur = loadCurrent();
+        if (cur && cur.assignId) {
+            resumeAssignment(cur);
+        } else {
+            showView("view-dashboard");
+            loadAssignments("todo");
+        }
     }
 });
+
+// Reload: quay lại đúng bài đang làm; nếu bài đã nộp / không còn trong danh sách chưa làm thì báo và về màn hình chính
+async function resumeAssignment(cur) {
+    const seq = ++loadSeq;
+    $("workspace-title").textContent = cur.name || "";
+    const textEl = setListMessage("Đang khôi phục bài đang làm...", true, false);
+    showView("view-workspace");
+    let list = null;
+    try {
+        const { ok, data } = await api("/api/assignments?status=todo", {
+            onSlow: () => { if (seq === loadSeq) textEl.textContent = "Server đang khởi động, vui lòng chờ..."; }
+        });
+        if (ok && Array.isArray(data)) list = data;
+    } catch (e) { list = null; }
+    if (!authToken || seq !== loadSeq) return;
+
+    if (!list) {  // không kiểm tra được: về màn hình chính, giữ nguyên bài đang làm
+        showView("view-dashboard");
+        loadAssignments("todo");
+        showNotice("Không kiểm tra được bài \"" + (cur.name || "") + "\" (lỗi mạng hoặc server). Hãy mở lại bài từ danh sách.", "warn");
+        return;
+    }
+    const found = list.find((a) => String(a.assignId) === String(cur.assignId));
+    if (!found) {
+        clearCurrent();
+        showView("view-dashboard");
+        loadAssignments("todo");
+        showNotice("Bài \"" + (cur.name || "") + "\" đã được nộp hoặc không còn trong danh sách bài chưa làm. Đã quay về màn hình chính.", "info");
+        return;
+    }
+    openWorkspace(found);
+}
 
 function updateSolverUI() {
     const t = $("solverType").value;
@@ -274,7 +345,7 @@ async function handleLogin() {
 
 function clearSession() {
     authToken = "";
-    dropSecret("token"); dropSecret("display");
+    dropSecret("token"); dropSecret("display"); clearCurrent();
     currentQuestions = []; currentPutUrl = ""; qDivs = new Map();
     loadSeq++;
     $("questions-list").textContent = "";
@@ -347,7 +418,7 @@ function showGridError(grid, msg, status) {
     box.append(t, b);
     grid.appendChild(box);
 }
-function backToDashboard() { loadSeq++; showView("view-dashboard"); loadAssignments(currentStatusFilter); }
+function backToDashboard() { loadSeq++; clearCurrent(); showView("view-dashboard"); loadAssignments(currentStatusFilter); }
 
 /* ---------- mở bài + hiển thị câu hỏi ---------- */
 function setListMessage(text, spinner, isError, onRetry) {
@@ -387,6 +458,9 @@ async function openWorkspace(assignment) {
     const seq = ++loadSeq;
     currentAssignment = assignment;
     currentAssignId = String(assignment.assignId);
+    const prev = loadCurrent();
+    if (!prev || prev.assignId !== currentAssignId) dropSecret("draft");   // bài khác -> bỏ nháp cũ
+    saveCurrent(assignment);
     currentQuestions = []; qDivs = new Map();
     $("workspace-title").textContent = assignment.name || "";
     $("ai-logs").innerHTML = '<div class="text-muted">> Hệ thống sẵn sàng...</div>';
@@ -404,7 +478,10 @@ async function openWorkspace(assignment) {
         currentPutUrl = data.put_url || "";
         currentStartTime = data.start_time || 0;
         if (!currentQuestions.length) return void setListMessage("Đề không có câu hỏi.", false, true, () => openWorkspace(assignment));
-        renderQuestions();
+        renderQuestions(() => {
+            const n = restoreDraft();
+            if (n) logAI("Đã khôi phục " + n + " đáp án đang làm dở.");
+        });
     } catch (e) {
         if (seq !== loadSeq) return;
         setListMessage(describeFailure(0, null, e), false, true, () => openWorkspace(assignment));
@@ -437,7 +514,8 @@ function buildQuestion(q, index) {
             const lbl = document.createElement("div"); lbl.className = "tf-text";
             lbl.innerHTML = "<b>Ý " + (i + 1) + ":</b> " + optionBody(opt);
             const sel = document.createElement("select"); sel.className = "answer-select tf-select";
-            sel.innerHTML = '<option value="false">Sai</option><option value="true">Đúng</option>';
+            sel.innerHTML = '<option value="">—</option><option value="false">Sai</option><option value="true">Đúng</option>';
+            sel.value = "";
             row.append(lbl, sel);
             box.appendChild(row);
         });
@@ -461,7 +539,7 @@ function buildQuestion(q, index) {
 }
 
 // Vẽ theo lô nhỏ để giao diện không bị đơ khi đề dài / nhiều ảnh
-function renderQuestions() {
+function renderQuestions(done) {
     const list = $("questions-list");
     list.textContent = "";
     qDivs = new Map();
@@ -477,6 +555,7 @@ function renderQuestions() {
         list.appendChild(frag);
         added.forEach(renderMath);
         if (i < currentQuestions.length) requestAnimationFrame(step);
+        else if (done) done();
     }
     step();
 }
@@ -497,26 +576,51 @@ function applyAnswer(q, s3) {
         const txt = div.querySelector(".manual-text");
         if (txt && (s3.optionText || []).length) txt.value = s3.optionText[0];
     }
+    scheduleDraft();
 }
 
-function collectAnswers() {
+let draftTimer = null;
+function scheduleDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 400); }
+function saveDraft() {
+    if (!authToken || !currentQuestions.length || !currentAssignId) return;
+    const { answers } = collectAnswers(true);
+    saveSecret("draft", JSON.stringify({ assignId: currentAssignId, answers }));
+}
+function restoreDraft() {
+    let d = null;
+    try { d = JSON.parse(loadSecret("draft") || "null"); } catch (e) { return 0; }
+    if (!d || d.assignId !== currentAssignId) return 0;
+    const byStep = new Map(currentQuestions.map((q) => [q.stepId, q]));
+    let n = 0;
+    (d.answers || []).forEach((a) => { const q = byStep.get(a.stepId); if (q) { applyAnswer(q, a); n++; } });
+    return n;
+}
+
+// partial = true: bỏ qua câu chưa làm (dùng cho nút "Gửi đáp án" và bản nháp)
+function collectAnswers(partial) {
     const answers = [];
     let unanswered = 0;
     currentQuestions.forEach((q) => {
         const div = qDivs.get(q.stepId);
         if (q.type === "true_false") {
-            const sels = div ? div.querySelectorAll(".tf-select") : [];
-            const opts = q.options.map((_, i) => (sels[i] ? sels[i].value : "false"));
-            answers.push({ stepId: q.stepId, optionId: [], optionText: opts });
+            const sels = div ? Array.from(div.querySelectorAll(".tf-select")) : [];
+            const vals = q.options.map((_, i) => (sels[i] ? sels[i].value : ""));
+            const done = vals.length > 0 && vals.every((v) => v !== "");
+            if (!done) unanswered++;
+            if (partial && !done) return;
+            answers.push({ stepId: q.stepId, optionId: [], optionText: vals.map((v) => v || "false") });
         } else if (q.type === "text") {
             const inp = div ? div.querySelector(".manual-text") : null;
             const v = inp ? inp.value.trim() : "";
             if (!v) unanswered++;
+            if (partial && !v) return;
             answers.push({ stepId: q.stepId, optionId: [], optionText: [v || "0"] });
         } else {
             const checked = div ? div.querySelector('input[type="radio"]:checked') : null;
+            if (!checked) unanswered++;
+            if (partial && !checked) return;
             let id = q.options[0] ? q.options[0].idOption : 0;
-            if (checked) { const n = Number(checked.value); id = Number.isNaN(n) ? checked.value : n; } else unanswered++;
+            if (checked) { const n = Number(checked.value); id = Number.isNaN(n) ? checked.value : n; }
             answers.push({ stepId: q.stepId, optionId: [id], optionText: [] });
         }
     });
@@ -596,6 +700,43 @@ async function runAI() {
     }
 }
 
+/* ---------- gửi đáp án hiện tại lên Onluyen (không nộp bài) ---------- */
+async function saveAnswers() {
+    if (!currentQuestions.length) return alert("Chưa có câu hỏi nào!");
+    const { answers, unanswered } = collectAnswers(true);
+    if (!answers.length) return alert("Chưa có câu nào được làm để gửi.");
+
+    const btn = $("btn-save");
+    const oldText = btn.textContent;
+    btn.disabled = true; btn.textContent = "Đang gửi...";
+    busy = true;
+    logAI("Đang gửi " + answers.length + "/" + currentQuestions.length + " câu đã làm lên Onluyen...");
+    try {
+        const { ok, data } = await api("/api/submit", {
+            method: "POST",
+            body: {
+                assign_id: currentAssignId, put_url: currentPutUrl, start_time: currentStartTime,
+                s3_answers: answers, submit_mode: "3", wait_minutes: 0
+            }
+        });
+        if (!authToken) return;
+        if (ok && data) {
+            const msg = "Đã gửi " + answers.length + " câu" + (unanswered ? " (bỏ qua " + unanswered + " câu chưa làm)" : "") + ". Bài chưa được nộp.";
+            logAI("📤 " + msg);
+            showNotice(msg, "ok");
+        } else {
+            const msg = "Lỗi gửi đáp án: " + describeFailure(lastStatus(), data, null);
+            logAI(msg, true); alert(msg);
+        }
+    } catch (e) {
+        const msg = "Lỗi gửi đáp án: " + describeFailure(0, null, e);
+        logAI(msg, true); alert(msg);
+    } finally {
+        busy = false;
+        btn.disabled = false; btn.textContent = oldText;
+    }
+}
+
 /* ---------- nộp bài ---------- */
 async function submitAnswers() {
     const mode = $("submitMode").value;
@@ -606,7 +747,7 @@ async function submitAnswers() {
     if (!currentQuestions.length) return alert("Chưa có câu hỏi nào!");
     const { answers, unanswered } = collectAnswers();
     if (unanswered > 0 &&
-        !confirm("Còn " + unanswered + " câu chưa có đáp án (trắc nghiệm sẽ lấy phương án A, tự luận sẽ là 0). Vẫn tiếp tục?")) return;
+        !confirm("Còn " + unanswered + " câu chưa làm (trắc nghiệm sẽ lấy phương án đầu, đúng/sai sẽ là Sai, tự luận sẽ là 0). Vẫn nộp?")) return;
 
     btn.textContent = "Đang nộp..."; btn.disabled = true;
     busy = true;
@@ -623,6 +764,7 @@ async function submitAnswers() {
         if (!authToken) return;
         if (ok && data) {
             logAI("🎉 " + data.message);
+            clearCurrent();
             alert(data.message);
             backToDashboard();
         } else {

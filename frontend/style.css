@@ -189,3 +189,9 @@ button { cursor: pointer; border: none; border-radius: 8px; font-weight: 600; fo
 .q-state-text { margin-top: 14px; font-size: 14px; }
 .spinner { width: 36px; height: 36px; margin: 0 auto; border: 3px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: wu-spin .8s linear infinite; }
 @keyframes wu-spin { to { transform: rotate(360deg); } }
+.notice { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; gap: 12px; align-items: flex-start;
+  max-width: min(92vw, 520px); padding: 12px 14px; border-radius: 10px; font-size: 14px; line-height: 1.5; color: #fff;
+  background: #2563eb; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.notice-warn { background: #b45309; }
+.notice-ok { background: #15803d; }
+.notice-close { background: transparent; border: 0; color: inherit; cursor: pointer; font-size: 14px; padding: 0 2px; width: auto; }
