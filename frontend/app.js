@@ -10,6 +10,7 @@ const DEAD_MODELS = new Set(["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemin
 let authToken = "";
 let currentAssignId = "";
 let currentAssignment = null;
+let currentImages = {};
 let backendOutdated = false;
 let currentQuestions = [];
 let currentPutUrl = "";
@@ -75,6 +76,11 @@ const OK_TAGS = new Set(["b", "strong", "i", "em", "u", "sub", "sup", "br", "p",
 const DROP_TAGS = new Set(["script", "style", "iframe", "object", "embed", "svg", "math", "link", "meta"]);
 const IMG_OK = /^(data:image\/(png|jpe?g|gif|webp);base64,|https:\/\/)/i;
 
+// Số thập phân luôn dùng dấu phẩy (2.5 -> 2,5). Số có nhiều dấu chấm (1.000.000) giữ nguyên.
+function normalizeDecimal(s) {
+    return String(s == null ? "" : s).replace(/(^|[^\d.,])(\d+)\.(\d+)(?![\d.,])/g, "$1$2,$3");
+}
+
 function escapeHtml(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
@@ -88,13 +94,22 @@ function cleanNode(node) {
         if (DROP_TAGS.has(tag)) { ch.remove(); continue; }
         cleanNode(ch);
         if (!OK_TAGS.has(tag)) { ch.replaceWith(...Array.from(ch.childNodes)); continue; }
-        for (const a of Array.from(ch.attributes)) {
-            const keep = (tag === "img" && (a.name === "src" || a.name === "alt")) ||
-                ((tag === "td" || tag === "th") && (a.name === "colspan" || a.name === "rowspan"));
-            if (!keep) ch.removeAttribute(a.name);
-        }
+        let imgSrc = "", imgAlt = "";
         if (tag === "img") {
-            if (!IMG_OK.test(ch.getAttribute("src") || "")) { ch.remove(); continue; }
+            const iid = ch.getAttribute("data-img");
+            imgSrc = iid ? (currentImages[iid] || "") : (ch.getAttribute("src") || "");
+            imgAlt = ch.getAttribute("alt") || "Hình ảnh";
+        }
+        const span = {};
+        if (tag === "td" || tag === "th") {
+            for (const k of ["colspan", "rowspan"]) { const v = ch.getAttribute(k); if (v && /^\d{1,2}$/.test(v)) span[k] = v; }
+        }
+        for (const a of Array.from(ch.attributes)) ch.removeAttribute(a.name);
+        for (const k in span) ch.setAttribute(k, span[k]);
+        if (tag === "img") {
+            if (!IMG_OK.test(imgSrc)) { ch.remove(); continue; }
+            ch.setAttribute("src", imgSrc);
+            ch.setAttribute("alt", imgAlt);
             ch.setAttribute("loading", "lazy");
             ch.setAttribute("decoding", "async");
             ch.setAttribute("referrerpolicy", "no-referrer");
@@ -124,7 +139,9 @@ function renderMath(el) {
                     { left: "\\(", right: "\\)", display: false },
                     { left: "$", right: "$", display: false }
                 ],
-                throwOnError: false
+                throwOnError: false,
+                strict: "ignore",
+                ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option"]
             });
         } catch (e) { /* bỏ qua lỗi công thức, giữ nguyên văn bản */ }
     });
@@ -199,8 +216,16 @@ window.addEventListener("DOMContentLoaded", () => {
         b.textContent = "📤 Gửi đáp án (chỉ câu đã làm)"; b.style.marginBottom = "8px";
         submitBtn.insertAdjacentElement("beforebegin", b);
     }
-    $("questions-list").addEventListener("change", scheduleDraft);
+    $("questions-list").addEventListener("change", (e) => {
+        const t = e.target;
+        if (t && t.classList && t.classList.contains("manual-text")) t.value = normalizeDecimal(t.value);
+        scheduleDraft();
+    });
     $("questions-list").addEventListener("input", scheduleDraft);
+    // bấm vào ảnh để phóng to / thu nhỏ (không chọn nhầm đáp án nằm trong <label>)
+    $("questions-list").addEventListener("click", (e) => {
+        if (e.target && e.target.tagName === "IMG") { e.preventDefault(); e.target.classList.toggle("img-zoom"); }
+    });
 
     const ACTIONS = { handleLogin, logout, loadAssignments, backToDashboard, switchMobileTab, runAI, submitAnswers, saveAnswers };
     document.addEventListener("click", (e) => {
@@ -461,7 +486,7 @@ async function openWorkspace(assignment) {
     const prev = loadCurrent();
     if (!prev || prev.assignId !== currentAssignId) dropSecret("draft");   // bài khác -> bỏ nháp cũ
     saveCurrent(assignment);
-    currentQuestions = []; qDivs = new Map();
+    currentQuestions = []; qDivs = new Map(); currentImages = {};
     $("workspace-title").textContent = assignment.name || "";
     $("ai-logs").innerHTML = '<div class="text-muted">> Hệ thống sẵn sàng...</div>';
     const textEl = setListMessage("Đang tải câu hỏi...", true, false);
@@ -474,6 +499,7 @@ async function openWorkspace(assignment) {
         if (!ok || !data) {
             return void setListMessage(describeFailure(lastStatus(), data, null), false, true, () => openWorkspace(assignment));
         }
+        currentImages = data.images || {};
         currentQuestions = data.questions || [];
         currentPutUrl = data.put_url || "";
         currentStartTime = data.start_time || 0;
@@ -611,7 +637,7 @@ function collectAnswers(partial) {
             answers.push({ stepId: q.stepId, optionId: [], optionText: vals.map((v) => v || "false") });
         } else if (q.type === "text") {
             const inp = div ? div.querySelector(".manual-text") : null;
-            const v = inp ? inp.value.trim() : "";
+            const v = inp ? normalizeDecimal(inp.value.trim()) : "";
             if (!v) unanswered++;
             if (partial && !v) return;
             answers.push({ stepId: q.stepId, optionId: [], optionText: [v || "0"] });
@@ -721,7 +747,8 @@ async function saveAnswers() {
         });
         if (!authToken) return;
         if (ok && data) {
-            const msg = "Đã gửi " + answers.length + " câu" + (unanswered ? " (bỏ qua " + unanswered + " câu chưa làm)" : "") + ". Bài chưa được nộp.";
+            const sent = data.saved != null ? data.saved : answers.length;
+            const msg = "Đã gửi " + sent + " câu" + (unanswered ? " (bỏ qua " + unanswered + " câu chưa làm)" : "") + ". Bài chưa được nộp.";
             logAI("📤 " + msg);
             showNotice(msg, "ok");
         } else {

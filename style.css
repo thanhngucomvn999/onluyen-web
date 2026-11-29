@@ -180,6 +180,9 @@ button { cursor: pointer; border: none; border-radius: 8px; font-weight: 600; fo
 .q-content img, .opt-body img, .tf-text img { max-width: 100%; height: auto; border-radius: 6px; margin: 6px 0; background: #fff; }
 .q-content table, .opt-body table { border-collapse: collapse; margin: 8px 0; max-width: 100%; display: block; overflow-x: auto; }
 .q-content td, .q-content th, .opt-body td, .opt-body th { border: 1px solid var(--border); padding: 4px 8px; }
+.q-content { overflow-x: auto; }
+.q-content img, .opt-body img, .tf-text img { cursor: zoom-in; }
+.q-content img.img-zoom, .opt-body img.img-zoom, .tf-text img.img-zoom { max-width: none; cursor: zoom-out; }
 .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .opt-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; margin: 4px 0; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
 .opt-row:hover { border-color: var(--primary); }

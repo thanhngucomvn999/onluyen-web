@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Xử lý dữ liệu câu hỏi: làm sạch HTML, parse đề, đóng gói payload cho web.
+"""Dữ liệu câu hỏi cho web.
 
-Module này KHÔNG biết gì về tài khoản / token. main.py chỉ gọi build_payload().
-Hai dạng nội dung:
-  - content / text : văn bản thuần (giữ nguyên cách làm sạch cũ, dùng cho bộ giải)
-  - html           : HTML đã lọc theo whitelist, dùng để HIỂN THỊ (ảnh, chỉ số trên/dưới, bảng)
+  content / text : văn bản thuần cho bộ giải (giữ nguyên cách làm sạch cũ)
+  html           : HTML đã lọc whitelist để HIỂN THỊ (ảnh, chỉ số trên/dưới, bảng, công thức, tiếng Việt chuẩn NFC)
 """
 import html as _html
 import re
 import time
+import unicodedata
 from html.parser import HTMLParser
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+from images import ImageStore
+
 
 # ----------------------------------------------------------------------------
 # 1) Văn bản thuần (giữ nguyên hành vi cũ)
@@ -39,52 +41,111 @@ def clean_html(raw_html: str) -> str:
 
 
 # ----------------------------------------------------------------------------
-# 2) HTML hiển thị: bộ lọc whitelist
+# 2) HTML hiển thị: whitelist + công thức + ảnh
 # ----------------------------------------------------------------------------
 _TAGS = {
     "b", "strong", "i", "em", "u", "sub", "sup", "br", "p", "span", "div", "img",
     "table", "thead", "tbody", "tr", "td", "th", "ul", "ol", "li",
 }
 _VOID = {"br", "img"}
-_DROP = {"script", "style", "iframe", "object", "embed", "svg", "math", "link", "meta"}
-_ATTRS = {
-    "img": {"src", "alt"},
-    "td": {"colspan", "rowspan"},
-    "th": {"colspan", "rowspan"},
-}
-_DATA_IMG = re.compile(r"^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$", re.I)
+_DROP = {"script", "style", "iframe", "object", "embed", "svg", "link", "meta"}
+_ATTRS = {"td": {"colspan", "rowspan"}, "th": {"colspan", "rowspan"}}
+_HTTPS = re.compile(r"^https://", re.I)
+_PLACEHOLDER = "<em>[Không hiển thị được ảnh]</em>"
+
+
+def _nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
 
 
 class _Sanitizer(HTMLParser):
-    def __init__(self):
+    def __init__(self, store: Optional[ImageStore]):
         super().__init__(convert_charrefs=True)
+        self.store = store
         self.out: List[str] = []
         self.stack: List[str] = []
-        self.skip = 0
+        self.skip = 0          # đang trong thẻ bị loại bỏ (script, style, ...)
+        self.skip_nest = 0     # đang trong cây con KaTeX đã render sẵn (katex-html)
+        self.in_math = 0
+        self.math_display = False
+        self.math_has_tex = False
+        self.math_text: List[str] = []
+        self.in_tex = False
+        self.tex_buf: List[str] = []
 
+    # ---- ảnh ----
+    def _emit_img(self, attrs):
+        a = dict(attrs)
+        src = (a.get("src") or "").strip()
+        alt = _html.escape(_nfc(a.get("alt") or "Hình ảnh"), quote=True)
+        common = ' alt="%s" loading="lazy" decoding="async" referrerpolicy="no-referrer"' % alt
+        if src.lower().startswith("data:image/"):
+            if self.store is None:
+                return
+            iid = self.store.add(src)
+            self.out.append('<img data-img="%s"%s>' % (iid, common) if iid else _PLACEHOLDER)
+        elif _HTTPS.match(src):
+            self.out.append('<img src="%s"%s>' % (_html.escape(src, quote=True), common))
+
+    # ---- sự kiện parser ----
     def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if self.skip_nest:
+            if tag not in _VOID:
+                self.skip_nest += 1
+            return
+        if tag == "span" and "katex-html" in (a.get("class") or ""):
+            self.skip_nest = 1
+            return
+        if tag == "math":
+            if self.in_math == 0:
+                self.math_display = a.get("display") == "block"
+                self.math_has_tex = False
+                self.math_text = []
+            self.in_math += 1
+            return
+        if self.in_math:
+            if tag == "annotation" and "tex" in (a.get("encoding") or "").lower():
+                self.in_tex = True
+                self.tex_buf = []
+            return
         if tag in _DROP:
             self.skip += 1
             return
         if self.skip or tag not in _TAGS:
             return
-        allowed = _ATTRS.get(tag, ())
-        parts = []
-        for k, v in attrs:
-            if k not in allowed or v is None:
-                continue
-            if tag == "img" and k == "src":
-                v = v.strip()
-                if not (_DATA_IMG.match(v) or v.lower().startswith("https://")):
-                    return  # bỏ cả thẻ img nếu nguồn không an toàn
-            parts.append(' %s="%s"' % (k, _html.escape(v, quote=True)))
         if tag == "img":
-            parts.append(' loading="lazy" decoding="async" referrerpolicy="no-referrer"')
-        self.out.append("<%s%s>" % (tag, "".join(parts)))
+            self._emit_img(attrs)
+            return
+        allowed = _ATTRS.get(tag, ())
+        parts = ""
+        for k, v in attrs:
+            if k in allowed and v is not None:
+                parts += ' %s="%s"' % (k, _html.escape(v, quote=True))
+        self.out.append("<%s%s>" % (tag, parts))
         if tag not in _VOID:
             self.stack.append(tag)
 
     def handle_endtag(self, tag):
+        if self.skip_nest:
+            if tag not in _VOID:
+                self.skip_nest -= 1
+            return
+        if self.in_math:
+            if tag == "annotation" and self.in_tex:
+                self.in_tex = False
+                tex = "".join(self.tex_buf).strip()
+                if tex:
+                    self.math_has_tex = True
+                    wrapped = "\\[%s\\]" % tex if self.math_display else "\\(%s\\)" % tex
+                    self.out.append(_html.escape(wrapped, quote=False))
+            elif tag == "math":
+                self.in_math -= 1
+                if self.in_math == 0 and not self.math_has_tex:
+                    txt = " ".join("".join(self.math_text).split())
+                    if txt:
+                        self.out.append(_html.escape(_nfc(txt), quote=False))
+            return
         if tag in _DROP:
             self.skip = max(0, self.skip - 1)
             return
@@ -97,8 +158,12 @@ class _Sanitizer(HTMLParser):
                 break
 
     def handle_data(self, data):
-        if not self.skip:
-            self.out.append(_html.escape(data, quote=False))
+        if self.skip_nest or self.skip:
+            return
+        if self.in_math:
+            (self.tex_buf if self.in_tex else self.math_text).append(data)
+            return
+        self.out.append(_html.escape(_nfc(data), quote=False))
 
     def finish(self) -> str:
         while self.stack:
@@ -106,22 +171,22 @@ class _Sanitizer(HTMLParser):
         return "".join(self.out)
 
 
-def sanitize_html(raw: str) -> str:
+def sanitize_html(raw: str, store: Optional[ImageStore] = None) -> str:
     if not raw:
         return ""
-    p = _Sanitizer()
+    p = _Sanitizer(store)
     try:
         p.feed(raw)
         p.close()
     except Exception:
-        return _html.escape(clean_html(raw)).replace("\n", "<br>")
+        return _html.escape(_nfc(clean_html(raw))).replace("\n", "<br>")
     return p.finish()
 
 
 # ----------------------------------------------------------------------------
 # 3) Parse đề
 # ----------------------------------------------------------------------------
-def parse_raw_questions(raw_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def parse_raw_questions(raw_list: List[Dict[str, Any]], store: Optional[ImageStore] = None) -> List[Dict[str, Any]]:
     questions = []
     for idx, item in enumerate(raw_list):
         std = item.get("dataStandard", {})
@@ -144,13 +209,12 @@ def parse_raw_questions(raw_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             q_type = "choice"
 
         options = []
-        raw_opts = std.get("options", []) or vi.get("options", [])
-        for opt in raw_opts:
+        for opt in (std.get("options", []) or vi.get("options", [])):
             raw_opt = opt.get("content", "")
             options.append({
                 "idOption": opt.get("idOption", 0),
                 "text": clean_html(raw_opt),
-                "html": sanitize_html(raw_opt),
+                "html": sanitize_html(raw_opt, store),
             })
 
         questions.append({
@@ -159,15 +223,18 @@ def parse_raw_questions(raw_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "type": q_type,
             "typeAnswer": ta,
             "content": clean_html(raw_content),
-            "html": sanitize_html(raw_content),
+            "html": sanitize_html(raw_content, store),
             "options": options,
         })
     return questions
 
 
 def build_payload(test_data: Dict[str, Any]) -> Dict[str, Any]:
+    store = ImageStore()
+    questions = parse_raw_questions(test_data.get("data", []) or [], store)
     return {
-        "questions": parse_raw_questions(test_data.get("data", []) or []),
+        "questions": questions,
+        "images": store.items,
         "put_url": test_data.get("preSignedUrlAnswer", ""),
         "start_time": test_data.get("startTime", int(time.time())),
     }
